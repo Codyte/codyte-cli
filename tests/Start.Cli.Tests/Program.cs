@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
@@ -39,6 +40,10 @@ namespace Start.Cli.Tests
             await RunAsync("Skills_InstallAndSync_NonDestructive", TestSkillsInstallAndSyncAsync);
             await RunAsync("Proj_NotInstalled_ReturnsActionableNext", TestProjNotInstalledAsync);
             await RunAsync("Doctor_ReportsInstalledAndLicensedState", TestDoctorAsync);
+            await RunAsync("Mcp_Initialize_Ping_ToolsList", TestMcpProtocolAsync);
+            await RunAsync("Mcp_CliDetect_InProcess", TestMcpCliDetectAsync);
+            await RunAsync("Mcp_CliDaemon_And_CliRun_PipeRtt", TestMcpCliDaemonAndRunPipeAsync);
+            await RunAsync("Mcp_CliBatch_ProportionalBudget_And_Spill", TestMcpCliBatchProportionalAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -116,7 +121,7 @@ namespace Start.Cli.Tests
             var bytes = Encoding.UTF8.GetByteCount(json);
             Assert(bytes <= CliOutputGuard.AntigravityMaxBytes, "help --json <= 9500 B, got " + bytes);
 
-            var verbs = new[] { "detect", "install", "trial", "license", "update", "doctor", "skills", "proj", "audit", "fat", "version", "help" };
+            var verbs = new[] { "detect", "install", "trial", "license", "update", "doctor", "skills", "proj", "audit", "fat", "mcp", "version", "help" };
             foreach (var v in verbs)
             {
                 var sc = HubCommands.Help(new[] { v, "--schema" });
@@ -386,6 +391,250 @@ namespace Start.Cli.Tests
             }
             finally { Cleanup(root); }
             return Task.CompletedTask;
+        }
+
+        private static async Task TestMcpProtocolAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var input = string.Join("\n", new[]
+                {
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}",
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"ping-1\",\"method\":\"ping\"}",
+                    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}"
+                }) + "\n";
+
+                var output = new StringWriter();
+                var exit = await McpServer.RunStdioAsync(env, new StringReader(input), output);
+                Assert(exit == 0, "MCP RunStdioAsync returns 0");
+
+                var lines = output.ToString().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                Assert(lines.Length == 3, "expected 3 responses (notification skipped), got " + lines.Length);
+
+                using (var initDoc = JsonDocument.Parse(lines[0]))
+                {
+                    var res = initDoc.RootElement.GetProperty("result");
+                    Assert(res.GetProperty("protocolVersion").GetString() == "2024-11-05", "protocolVersion echoed");
+                    Assert(res.GetProperty("serverInfo").GetProperty("name").GetString() == "codyte", "serverInfo name");
+                    Assert(res.TryGetProperty("capabilities", out _), "capabilities present");
+                }
+
+                using (var pingDoc = JsonDocument.Parse(lines[1]))
+                {
+                    Assert(pingDoc.RootElement.GetProperty("id").GetString() == "ping-1", "ping id preserved");
+                    Assert(pingDoc.RootElement.GetProperty("result").ValueKind == JsonValueKind.Object, "ping returns empty object");
+                }
+
+                using (var listDoc = JsonDocument.Parse(lines[2]))
+                {
+                    var tools = listDoc.RootElement.GetProperty("result").GetProperty("tools");
+                    Assert(tools.GetArrayLength() == 4, "tools/list returns 4 tools");
+                    var names = new HashSet<string>();
+                    foreach (var t in tools.EnumerateArray())
+                        names.Add(t.GetProperty("name").GetString());
+                    Assert(names.Contains("cli_run") && names.Contains("cli_batch") && names.Contains("cli_daemon") && names.Contains("cli_detect"),
+                        "all 4 MCP tools present");
+                }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestMcpCliDetectAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var sw = Stopwatch.StartNew();
+                var respLine = await McpServer.HandleLineAsync(env,
+                    "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_detect\",\"arguments\":{}}}");
+                sw.Stop();
+
+                using (var doc = JsonDocument.Parse(respLine))
+                {
+                    var res = doc.RootElement.GetProperty("result");
+                    Assert(!res.GetProperty("isError").GetBoolean(), "cli_detect not error");
+                    var text = res.GetProperty("content")[0].GetProperty("text").GetString();
+                    using (var payload = JsonDocument.Parse(text))
+                    {
+                        Assert(payload.RootElement.GetProperty("ok").GetBoolean(), "detect ok=true");
+                        Assert(payload.RootElement.GetProperty("verb").GetString() == "detect", "verb=detect");
+                    }
+                }
+                Console.WriteLine("  [metric] cli_detect RTT: " + sw.Elapsed.TotalMilliseconds.ToString("F2") + " ms");
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestMcpCliDaemonAndRunPipeAsync()
+        {
+            var env = CreateSandbox(out var root);
+            var pipeName = "start-cli-test-cad-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            env.GetEnv = k =>
+            {
+                if (k == "START_CLI_PIPE_CAD") return pipeName;
+                if (k == "ANTIGRAVITY_AGENT") return "1";
+                if (k == "PATH") return Path.Combine(root, "bin");
+                return null;
+            };
+
+            try
+            {
+                using (var server = new CliDaemonServer(
+                    pipeName,
+                    req => new CliDaemonResponse
+                    {
+                        Ok = true,
+                        ExitCode = 0,
+                        Stdout = JsonSerializer.Serialize(new { ok = true, from = "daemon-pipe", argCount = req.Args?.Length ?? 0 })
+                    },
+                    idleTimeoutMs: 15000))
+                {
+                    server.Start();
+
+                    // 1. cli_daemon status -> running: true
+                    var statusLine = await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_daemon\",\"arguments\":{\"cli\":\"cad\",\"action\":\"status\"}}}");
+                    using (var doc = JsonDocument.Parse(statusLine))
+                    {
+                        var text = doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+                        using (var p = JsonDocument.Parse(text))
+                        {
+                            Assert(p.RootElement.GetProperty("running").GetBoolean(), "daemon status running=true");
+                            Assert(p.RootElement.GetProperty("daemonPid").GetInt32() > 0, "daemonPid > 0");
+                        }
+                    }
+
+                    // 2. cli_run fast path -> transport: daemon, < 50 ms
+                    var sw = Stopwatch.StartNew();
+                    var runLine = await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_run\",\"arguments\":{\"cli\":\"cad\",\"args\":[\"layers\",\"--json\"]}}}");
+                    sw.Stop();
+                    var rttMs = sw.Elapsed.TotalMilliseconds;
+
+                    using (var doc = JsonDocument.Parse(runLine))
+                    {
+                        var res = doc.RootElement.GetProperty("result");
+                        Assert(!res.GetProperty("isError").GetBoolean(), "cli_run not error");
+                        var text = res.GetProperty("content")[0].GetProperty("text").GetString();
+                        using (var p = JsonDocument.Parse(text))
+                        {
+                            Assert(p.RootElement.GetProperty("ok").GetBoolean(), "cli_run ok=true");
+                            Assert(p.RootElement.GetProperty("transport").GetString() == "daemon", "transport=daemon");
+                            Assert(p.RootElement.GetProperty("output").GetProperty("from").GetString() == "daemon-pipe", "output from daemon");
+                            Assert(p.RootElement.GetProperty("output").GetProperty("argCount").GetInt32() == 2, "args forwarded");
+                        }
+                    }
+                    Assert(rttMs < 50.0, "daemon RTT expected < 50 ms, got " + rttMs.ToString("F2") + " ms");
+                    Console.WriteLine("  [metric] cli_run daemon pipe RTT: " + rttMs.ToString("F2") + " ms");
+
+                    // 3. cli_daemon stop -> stopped: true, then status -> running: false
+                    var stopLine = await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_daemon\",\"arguments\":{\"cli\":\"cad\",\"action\":\"stop\"}}}");
+                    using (var doc = JsonDocument.Parse(stopLine))
+                    {
+                        var text = doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+                        using (var p = JsonDocument.Parse(text))
+                            Assert(p.RootElement.GetProperty("stopped").GetBoolean(), "daemon stopped=true");
+                    }
+
+                    Assert(server.WaitForExit(3000), "daemon server exited after stop");
+                }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestMcpCliBatchProportionalAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                // Prepare dummy local shims so ResolveCliLaunch succeeds without touching real system binaries
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                var solidDir = Path.Combine(env.InstallRoot, "solidworks-cli");
+                Directory.CreateDirectory(cadDir);
+                Directory.CreateDirectory(solidDir);
+                File.WriteAllText(Path.Combine(cadDir, "cad.cmd"), "@echo off\r\n");
+                File.WriteAllText(Path.Combine(solidDir, "solid.cmd"), "@echo off\r\n");
+
+                // Prevent accidentally hitting a live local daemon on the dev machine
+                env.GetEnv = k =>
+                {
+                    if (k == "START_CLI_PIPE_CAD") return "start-cli-absent-cad-" + Guid.NewGuid().ToString("N");
+                    if (k == "START_CLI_PIPE_SOLID") return "start-cli-absent-solid-" + Guid.NewGuid().ToString("N");
+                    if (k == "ANTIGRAVITY_AGENT") return "1";
+                    return null;
+                };
+
+                var smallPayload = "{\"ok\":true,\"small\":\"100pct-intact\"}";
+                var hugeLines = new List<string>();
+                for (var i = 0; i < 400; i++)
+                    hugeLines.Add("line-" + i.ToString("D4") + ": " + new string('X', 42));
+                var hugePayload = string.Join("\n", hugeLines);
+                var hugeBytes = Encoding.UTF8.GetByteCount(hugePayload);
+                Assert(hugeBytes >= 20000, "fixture hugePayload >= 20 KB");
+
+                env.RunProcess = (exe, args, wd) =>
+                {
+                    var joined = string.Join(" ", args ?? Array.Empty<string>());
+                    if (joined.Contains("cad.cmd"))
+                        return new ProcessResult { ExitCode = 0, StdOut = smallPayload };
+                    return new ProcessResult { ExitCode = 0, StdOut = hugePayload };
+                };
+
+                var reqJson = JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0",
+                    id = 99,
+                    method = "tools/call",
+                    @params = new
+                    {
+                        name = "cli_batch",
+                        arguments = new
+                        {
+                            maxBytes = 4000,
+                            parallel = true,
+                            calls = new object[]
+                            {
+                                new { cli = "cad", args = new[] { "info" } },
+                                new { cli = "solid", args = new[] { "tree" } }
+                            }
+                        }
+                    }
+                });
+
+                var respLine = await McpServer.HandleLineAsync(env, reqJson);
+                using (var doc = JsonDocument.Parse(respLine))
+                {
+                    var res = doc.RootElement.GetProperty("result");
+                    Assert(!res.GetProperty("isError").GetBoolean(), "cli_batch not error");
+                    var batchText = res.GetProperty("content")[0].GetProperty("text").GetString();
+                    var batchUtf8Bytes = Encoding.UTF8.GetByteCount(batchText);
+                    Assert(batchUtf8Bytes <= 4000, "cli_batch output <= 4000 B, got " + batchUtf8Bytes);
+
+                    using (var batchDoc = JsonDocument.Parse(batchText))
+                    {
+                        var results = batchDoc.RootElement.GetProperty("results");
+                        Assert(results.GetArrayLength() == 2, "2 batch items");
+
+                        var item0 = results[0];
+                        Assert(!item0.GetProperty("truncated").GetBoolean(), "small item must NOT be truncated");
+                        Assert(item0.GetProperty("output").GetString() == smallPayload, "small item 100% intact");
+
+                        var item1 = results[1];
+                        Assert(item1.GetProperty("truncated").GetBoolean(), "huge item must be truncated");
+                        var spillPath = item1.GetProperty("fullOutputPath").GetString();
+                        Assert(!string.IsNullOrWhiteSpace(spillPath) && File.Exists(spillPath), "spill file exists");
+                        Assert(File.ReadAllText(spillPath, Encoding.UTF8) == hugePayload, "spill file holds full 20KB output");
+                        var budgetNote = item1.GetProperty("budgetNote").GetString();
+                        Assert(budgetNote.Contains("/") && budgetNote.EndsWith(" B]"), "budgetNote shows [shown/total B]: " + budgetNote);
+                        var outText = item1.GetProperty("output").GetString();
+                        Assert(outText.Contains("line-0000:") && outText.Contains("line-0399:"), "head + tail lines preserved");
+                    }
+                }
+            }
+            finally { Cleanup(root); }
         }
     }
 }

@@ -12,6 +12,13 @@ namespace Start.Cli
         {
             Console.OutputEncoding = new UTF8Encoding(false);
             var env = HubEnvironment.CreateDefault();
+            if (args != null && args.Length > 0 &&
+                string.Equals(args[0].Trim(), "mcp", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.InputEncoding = new UTF8Encoding(false);
+                return await McpServer.RunStdioAsync(env, Console.In, Console.Out).ConfigureAwait(false);
+            }
+
             var result = await RunAsync(env, args).ConfigureAwait(false);
             var raw = result.RawOutput ?? HubCommands.Serialize(result.Payload);
             var verb = (args != null && args.Length > 0) ? args[0] : "help";

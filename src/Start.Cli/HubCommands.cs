@@ -1138,6 +1138,7 @@ namespace Start.Cli
                 ["proj"]    = ("forwarding", "Forward PDF/Excel/DOCX/DWG/.zip indexing & audit commands to Proj-CLI.", "codyte proj <verb ...>", Array.Empty<string>()),
                 ["audit"]   = ("read-only", "Cross-discipline io-manifest/v1 orchestration across installed CLIs.", "codyte audit [--manifest <path>]", new[] { "--manifest" }),
                 ["fat"]     = ("dry-run/--mock/--apply", "Run declarative Contract 2 FAT scenarios via fat-runner.ps1.", "codyte fat --scenario <path> [--mock|--apply]", new[] { "--scenario", "--mock", "--apply" }),
+                ["mcp"]     = ("stdio/json-rpc", "Run resident MCP JSON-RPC 2.0 gateway (cli_run, cli_batch, cli_daemon, cli_detect).", "codyte mcp", Array.Empty<string>()),
                 ["version"] = ("read-only", "Show Codyte CLI Hub version and metadata.", "codyte version", Array.Empty<string>()),
                 ["help"]    = ("read-only", "Show JSON verb catalog or per-verb schema (< 2 KB).", "codyte help [--json] [<verb> --schema]", new[] { "--json", "--schema" })
             };
