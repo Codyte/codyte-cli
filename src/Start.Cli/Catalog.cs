@@ -1,0 +1,185 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Start.Cli
+{
+    internal sealed class ProductSpec
+    {
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public string Command { get; set; }
+        public string Slug { get; set; }
+        public string InstallFolder { get; set; }
+        public string LicFileName { get; set; }
+        public bool Commercial { get; set; }
+        public string LatestPath { get; set; }
+        public string PackagePath { get; set; }
+        public string EnvHomeVar { get; set; }
+        public string[] SkillAliases { get; set; }
+        public string[] SuiteProgramHints { get; set; }
+        public string SuiteDisplayName { get; set; }
+    }
+
+    internal sealed class SkillPackSpec
+    {
+        public string Id { get; set; }
+        public string Repo { get; set; }
+        public string ZipUrl { get; set; }
+        public string Summary { get; set; }
+        public string MeasuredImpact { get; set; }
+    }
+
+    internal static class Catalog
+    {
+        public const string HubVersion = "0.1.0";
+        public const string DefaultSiteBase = "https://startautomation.com.br";
+
+        public static readonly ProductSpec[] Products = new[]
+        {
+            new ProductSpec
+            {
+                Id = "cad", Name = "AutoCAD-CLI", Command = "cad", Slug = "autocad-cli",
+                InstallFolder = "autocad-cli", LicFileName = "cad.lic", Commercial = true,
+                LatestPath = "/autocad-cli/latest.json", PackagePath = "/autocad-cli/pacote.zip",
+                EnvHomeVar = "CAD_CLI_HOME", SkillAliases = new[] { "cad", "autocad-cli" },
+                SuiteDisplayName = "Autodesk AutoCAD",
+                SuiteProgramHints = new[] { @"Autodesk\AutoCAD" }
+            },
+            new ProductSpec
+            {
+                Id = "tia", Name = "Tia-Portal-CLI", Command = "tia", Slug = "tia-portal-cli",
+                InstallFolder = "tia-portal-cli", LicFileName = "tia.lic", Commercial = true,
+                LatestPath = "/tia-portal-cli/latest.json", PackagePath = "/tia-portal-cli/pacote.zip",
+                EnvHomeVar = "TIA_CLI_HOME", SkillAliases = new[] { "tia", "tia-portal-cli" },
+                SuiteDisplayName = "Siemens TIA Portal",
+                SuiteProgramHints = new[] { @"Siemens\Automation\Portal" }
+            },
+            new ProductSpec
+            {
+                Id = "revit", Name = "Revit-CLI", Command = "revit", Slug = "revit-cli",
+                InstallFolder = "revit-cli", LicFileName = "revit.lic", Commercial = true,
+                LatestPath = "/revit-cli/latest.json", PackagePath = "/revit-cli/pacote.zip",
+                EnvHomeVar = "REVIT_CLI_HOME", SkillAliases = new[] { "revit", "revit-cli" },
+                SuiteDisplayName = "Autodesk Revit",
+                SuiteProgramHints = new[] { @"Autodesk\Revit" }
+            },
+            new ProductSpec
+            {
+                Id = "solid", Name = "SolidWorks-CLI", Command = "solid", Slug = "solidworks-cli",
+                InstallFolder = "solidworks-cli", LicFileName = "solid.lic", Commercial = true,
+                LatestPath = "/solidworks-cli/latest.json", PackagePath = "/solidworks-cli/pacote.zip",
+                EnvHomeVar = "SOLID_CLI_HOME", SkillAliases = new[] { "solid", "solidworks-cli" },
+                SuiteDisplayName = "SOLIDWORKS",
+                SuiteProgramHints = new[] { @"SOLIDWORKS Corp\SOLIDWORKS" }
+            },
+            new ProductSpec
+            {
+                Id = "codesys", Name = "CODESYS-CLI", Command = "codesys", Slug = "codesys-cli",
+                InstallFolder = "codesys-cli", LicFileName = "codesys.lic", Commercial = true,
+                LatestPath = "/codesys-cli/latest.json", PackagePath = "/codesys-cli/pacote.zip",
+                EnvHomeVar = "CODESYS_CLI_HOME", SkillAliases = new[] { "codesys", "codesys-cli" },
+                SuiteDisplayName = "CODESYS V3.5",
+                SuiteProgramHints = new[] { @"CODESYS", @"3S CODESYS" }
+            },
+            new ProductSpec
+            {
+                Id = "elipse", Name = "Elipse-CLI", Command = "elipse", Slug = "elipse-cli",
+                InstallFolder = "elipse-cli", LicFileName = "elipse.lic", Commercial = true,
+                LatestPath = "/elipse-cli/latest.json", PackagePath = "/elipse-cli/pacote.zip",
+                EnvHomeVar = "ELIPSE_CLI_HOME", SkillAliases = new[] { "elipse", "elipse-cli" },
+                SuiteDisplayName = "Elipse E3",
+                SuiteProgramHints = new[] { @"Elipse Software\Elipse E3" }
+            },
+            new ProductSpec
+            {
+                Id = "proj", Name = "Proj-CLI", Command = "proj", Slug = "proj-cli",
+                InstallFolder = "proj-cli", LicFileName = null, Commercial = false,
+                LatestPath = "/proj-cli/latest.json", PackagePath = "/proj-cli/pacote.zip",
+                EnvHomeVar = "PROJ_CLI_HOME", SkillAliases = new[] { "proj", "proj-cli" },
+                SuiteDisplayName = "Engineering Documents (PDF/Excel/DOCX/DWG/.zip)",
+                SuiteProgramHints = Array.Empty<string>()
+            }
+        };
+
+        public static readonly SkillPackSpec[] CompanionSkills = new[]
+        {
+            new SkillPackSpec
+            {
+                Id = "onecall",
+                Repo = "Codyte/onecall",
+                ZipUrl = "https://github.com/Codyte/onecall/archive/refs/heads/main.zip",
+                Summary = "Batches shell discovery into bounded layers (<= 9.5 KB), preventing truncation and wasted turns.",
+                MeasuredImpact = "-9x shell overflows (0.85% vs 7.8% raw); batched calls +39 p.p. (41% -> 81.7% avg); 2.57B-5.03B tokens saved."
+            },
+            new SkillPackSpec
+            {
+                Id = "navindex",
+                Repo = "Codyte/navindex",
+                ZipUrl = "https://github.com/Codyte/navindex/archive/refs/heads/main.zip",
+                Summary = "Generates symbol outlines and __navi__.md folder maps for surgical line-range reads.",
+                MeasuredImpact = "-31% to -37% context / -46% to -49% large-file re-reads; 0% file:line hallucination; 2,422 surgical jumps."
+            },
+            new SkillPackSpec
+            {
+                Id = "handoff",
+                Repo = "Codyte/handoff",
+                ZipUrl = "https://github.com/Codyte/handoff/archive/refs/heads/main.zip",
+                Summary = "Preserves session state, standing constraints, and verifiable plans across context resets.",
+                MeasuredImpact = "Capping sessions at 120k-150k tokens cuts 51.7% of session token burn (64.8% at 100k) and avoids cache busts."
+            }
+        };
+
+        public static object EmpiricalRoiProof()
+        {
+            return new
+            {
+                corpus = new
+                {
+                    sessions = 837,
+                    mainSessions = 274,
+                    subagentSessions = 563,
+                    requests = 36679,
+                    tokensAuditedBillions = 5.874
+                },
+                conservativeFloor = new
+                {
+                    tokenReductionPct = 31.8,
+                    tokensSavedBillions = 2.733,
+                    roundTripsAvoided = 19577,
+                    waitHoursSaved = 56.5
+                },
+                realisticScenario = new
+                {
+                    tokenReductionPct = 46.9,
+                    tokensSavedBillions = 5.188,
+                    roundTripsAvoided = 36540,
+                    waitHoursSaved = 115.3
+                },
+                highlights = new
+                {
+                    overflowReductionFactor = "9x (0.85% bounded vs 7.8% raw)",
+                    batchingLiftPercentagePoints = 39,
+                    navindexContextReductionPct = "31-37%",
+                    fileLineHallucinationPct = 0,
+                    handoffCapSavingsAt150kPct = 51.7,
+                    handoffCapSavingsAt100kPct = 64.8
+                }
+            };
+        }
+
+        public static ProductSpec FindProduct(string key)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return null;
+            var k = key.Trim().ToLowerInvariant();
+            return Products.FirstOrDefault(p =>
+                p.Id == k || p.Command == k || p.Slug == k ||
+                (p.SkillAliases != null && p.SkillAliases.Contains(k)));
+        }
+
+        public static IEnumerable<ProductSpec> CommercialProducts()
+        {
+            return Products.Where(p => p.Commercial);
+        }
+    }
+}
