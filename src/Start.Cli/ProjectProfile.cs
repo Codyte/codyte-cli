@@ -365,5 +365,60 @@ namespace Start.Cli
 
             return false;
         }
+
+        public static string NormalizeCliId(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+            var trimmed = raw.Trim().ToLowerInvariant();
+            if (trimmed == "codyte" || trimmed == "hub" || trimmed == "codyte-cli")
+                return "codyte";
+            var product = Catalog.FindProduct(trimmed);
+            return product != null ? product.Command : trimmed;
+        }
+
+        public static bool IsCliAllowed(ProjectProfileModel profile, string canonicalCli, out string reason)
+        {
+            reason = null;
+            if (profile == null || profile.AllowedClis == null)
+                return true;
+
+            var allowed = new List<string>();
+            foreach (var entry in profile.AllowedClis)
+            {
+                var norm = NormalizeCliId(entry);
+                if (!string.IsNullOrEmpty(norm) && !allowed.Contains(norm, StringComparer.OrdinalIgnoreCase))
+                    allowed.Add(norm);
+            }
+
+            // Empty allowedClis means no allowlist restriction is configured.
+            if (allowed.Count == 0)
+                return true;
+
+            var target = NormalizeCliId(canonicalCli);
+            if (allowed.Contains(target, StringComparer.OrdinalIgnoreCase))
+                return true;
+
+            reason = "CLI '" + target + "' is not allowed by .codyte.json allowedClis [" + string.Join(", ", allowed) + "].";
+            return false;
+        }
+
+        public static object BuildAppliedProfileSummary(ProfileLoadResult load)
+        {
+            if (load == null || !load.Found)
+                return null;
+
+            return new
+            {
+                found = true,
+                path = load.Path,
+                projectName = load.Profile?.ProjectName,
+                readOnly = load.Profile?.ReadOnly ?? false,
+                allowedClis = load.Profile?.AllowedClis ?? Array.Empty<string>(),
+                workerMajor = load.Profile?.WorkerMajor,
+                portalPid = load.Profile?.PortalPid,
+                approvedSources = load.Profile?.ApprovedSources ?? Array.Empty<string>(),
+                parseError = string.IsNullOrWhiteSpace(load.ParseError) ? null : load.ParseError
+            };
+        }
     }
 }

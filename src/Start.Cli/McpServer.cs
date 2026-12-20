@@ -57,9 +57,35 @@ namespace Start.Cli
             public string FallbackReason { get; set; }
             public string ErrorCode { get; set; }
             public string ProfilePath { get; set; }
+            public object AppliedProfile { get; set; }
+            public object EffectiveTarget { get; set; }
             public string StdOut { get; set; } = string.Empty;
             public string StdErr { get; set; } = string.Empty;
         }
+
+        private sealed class HubRequestRecord
+        {
+            public string RequestId { get; set; }
+            public string Cli { get; set; }
+            public string PipeName { get; set; }
+            public string OpStatus { get; set; }
+            public long DispatchedStamp { get; set; }
+            public long FinishedStamp { get; set; }
+            public int? DaemonPid { get; set; }
+            public long QueueMs { get; set; } = -1;
+            public long ExecMs { get; set; } = -1;
+            public bool? Ok { get; set; }
+            public int? ExitCode { get; set; }
+            public int? WorkerMajor { get; set; }
+            public int? PortalPid { get; set; }
+            public string Stdout { get; set; } = string.Empty;
+            public string Stderr { get; set; } = string.Empty;
+        }
+
+        private const int MaxTrackedHubRequests = 256;
+        private static readonly object HubRecordsLock = new object();
+        private static readonly Dictionary<string, HubRequestRecord> HubRequests = new Dictionary<string, HubRequestRecord>(StringComparer.Ordinal);
+        private static readonly Queue<string> HubRequestOrder = new Queue<string>();
 
         private sealed class TruncatedItemView
         {
@@ -367,23 +393,28 @@ namespace Start.Cli
             return (bounded, !raw.Ok);
         }
 
-        private static object BuildRunPayload(RawCallResult r)
+        private static bool TryParseJsonElement(string raw, out JsonElement parsed)
         {
-            object parsedOutput = null;
-            var hasJsonOutput = false;
-            var trimmed = (r.StdOut ?? string.Empty).Trim();
+            parsed = default;
+            var trimmed = (raw ?? string.Empty).Trim();
             if ((trimmed.StartsWith("{") && trimmed.EndsWith("}")) || (trimmed.StartsWith("[") && trimmed.EndsWith("]")))
             {
                 try
                 {
                     using (var d = JsonDocument.Parse(trimmed))
                     {
-                        parsedOutput = d.RootElement.Clone();
-                        hasJsonOutput = true;
+                        parsed = d.RootElement.Clone();
+                        return true;
                     }
                 }
                 catch { }
             }
+            return false;
+        }
+
+        private static object BuildRunPayload(RawCallResult r)
+        {
+            var hasJsonOutput = TryParseJsonElement(r.StdOut, out var parsedOutput);
 
             return new
             {
@@ -405,10 +436,148 @@ namespace Start.Cli
                 fallbackReason = r.FallbackReason,
                 code = r.ErrorCode,
                 profilePath = r.ProfilePath,
-                output = hasJsonOutput ? parsedOutput : null,
+                appliedProfile = r.AppliedProfile,
+                effectiveTarget = r.EffectiveTarget,
+                output = hasJsonOutput ? (object)parsedOutput : null,
                 stdout = hasJsonOutput ? null : r.StdOut,
                 stderr = string.IsNullOrEmpty(r.StdErr) ? null : r.StdErr
             };
+        }
+
+        private static object BuildEffectiveTarget(
+            string cli,
+            string cwd,
+            string transport,
+            string executable = null,
+            string pipe = null,
+            int? workerMajor = null,
+            int? portalPid = null)
+        {
+            return new
+            {
+                cli,
+                cwd,
+                transport,
+                executable,
+                pipe,
+                workerMajor,
+                portalPid
+            };
+        }
+
+        private static void RecordHubDispatched(string requestId, string cli, string pipeName, int? workerMajor)
+        {
+            if (string.IsNullOrWhiteSpace(requestId)) return;
+            lock (HubRecordsLock)
+            {
+                PruneExpiredHubRequestsLocked();
+                HubRequests[requestId] = new HubRequestRecord
+                {
+                    RequestId = requestId,
+                    Cli = cli,
+                    PipeName = pipeName,
+                    OpStatus = "running",
+                    DispatchedStamp = Stopwatch.GetTimestamp(),
+                    WorkerMajor = workerMajor
+                };
+                HubRequestOrder.Enqueue(requestId);
+                while (HubRequestOrder.Count > MaxTrackedHubRequests)
+                {
+                    var oldest = HubRequestOrder.Dequeue();
+                    if (HubRequests.TryGetValue(oldest, out var oldRec) &&
+                        (oldRec.OpStatus == "completed" || oldRec.OpStatus == "cancelled" || oldRec.OpStatus == "unknown"))
+                    {
+                        HubRequests.Remove(oldest);
+                    }
+                }
+            }
+        }
+
+        private static void RemoveHubRequestIfUndispatched(string requestId)
+        {
+            if (string.IsNullOrWhiteSpace(requestId)) return;
+            lock (HubRecordsLock)
+            {
+                HubRequests.Remove(requestId);
+            }
+        }
+
+        private static void RecordHubCompleted(string requestId, CliDaemonResponse resp, long? execMsOverride = null, long? queueMsOverride = null)
+        {
+            if (string.IsNullOrWhiteSpace(requestId) || resp == null) return;
+            ExtractDiagnostics(resp.Extra, out var extraMajor, out var portalPid, out _);
+            lock (HubRecordsLock)
+            {
+                if (!HubRequests.TryGetValue(requestId, out var rec))
+                {
+                    rec = new HubRequestRecord { RequestId = requestId };
+                    HubRequests[requestId] = rec;
+                }
+                rec.OpStatus = string.IsNullOrWhiteSpace(resp.OpStatus) ? "completed" : resp.OpStatus;
+                rec.FinishedStamp = Stopwatch.GetTimestamp();
+                rec.DaemonPid = resp.DaemonPid > 0 ? (int?)resp.DaemonPid : rec.DaemonPid;
+                rec.QueueMs = queueMsOverride.HasValue && queueMsOverride.Value >= 0 ? queueMsOverride.Value : (resp.QueueMs >= 0 ? resp.QueueMs : rec.QueueMs);
+                rec.ExecMs = execMsOverride.HasValue && execMsOverride.Value >= 0 ? execMsOverride.Value : (resp.ExecMs >= 0 ? resp.ExecMs : ElapsedStampMs(rec.DispatchedStamp));
+                rec.Ok = resp.Ok && resp.ExitCode == 0;
+                rec.ExitCode = resp.ExitCode;
+                if (extraMajor.HasValue) rec.WorkerMajor = extraMajor;
+                if (portalPid.HasValue) rec.PortalPid = portalPid;
+                rec.Stdout = resp.Stdout ?? string.Empty;
+                rec.Stderr = resp.Stderr ?? string.Empty;
+            }
+        }
+
+        private static bool TryGetHubRequest(string requestId, out HubRequestRecord snapshot)
+        {
+            snapshot = null;
+            if (string.IsNullOrWhiteSpace(requestId)) return false;
+            lock (HubRecordsLock)
+            {
+                PruneExpiredHubRequestsLocked();
+                if (!HubRequests.TryGetValue(requestId, out var rec))
+                    return false;
+                snapshot = new HubRequestRecord
+                {
+                    RequestId = rec.RequestId,
+                    Cli = rec.Cli,
+                    PipeName = rec.PipeName,
+                    OpStatus = rec.OpStatus,
+                    DispatchedStamp = rec.DispatchedStamp,
+                    FinishedStamp = rec.FinishedStamp,
+                    DaemonPid = rec.DaemonPid,
+                    QueueMs = rec.QueueMs,
+                    ExecMs = rec.ExecMs >= 0 ? rec.ExecMs : ElapsedStampMs(rec.DispatchedStamp),
+                    Ok = rec.Ok,
+                    ExitCode = rec.ExitCode,
+                    WorkerMajor = rec.WorkerMajor,
+                    PortalPid = rec.PortalPid,
+                    Stdout = rec.Stdout,
+                    Stderr = rec.Stderr
+                };
+                return true;
+            }
+        }
+
+        private static void PruneExpiredHubRequestsLocked()
+        {
+            var retentionMs = CliDaemon.DefaultRequestRetentionSeconds * 1000L;
+            if (HubRequests.Count == 0 || retentionMs <= 0) return;
+            var expired = new List<string>();
+            foreach (var kv in HubRequests)
+            {
+                var r = kv.Value;
+                if (r != null && r.FinishedStamp > 0 && ElapsedStampMs(r.FinishedStamp) > retentionMs)
+                    expired.Add(kv.Key);
+            }
+            foreach (var k in expired)
+                HubRequests.Remove(k);
+        }
+
+        private static long ElapsedStampMs(long stamp)
+        {
+            if (stamp <= 0) return -1;
+            var delta = Stopwatch.GetTimestamp() - stamp;
+            return delta <= 0 ? 0 : (delta * 1000L) / Stopwatch.Frequency;
         }
 
         private static async Task<RawCallResult> ExecuteSingleCliAsync(
@@ -429,6 +598,28 @@ namespace Start.Cli
                 : Directory.GetCurrentDirectory();
 
             var profileLoad = ProjectProfile.LoadFromDir(effectiveCwd);
+            var appliedProfile = ProjectProfile.BuildAppliedProfileSummary(profileLoad);
+            var profilePortalPid = profileLoad.Found ? profileLoad.Profile?.PortalPid : null;
+
+            if (profileLoad.Found && profileLoad.Profile != null &&
+                !ProjectProfile.IsCliAllowed(profileLoad.Profile, canonicalCli, out var cliBlockReason))
+            {
+                sw.Stop();
+                return new RawCallResult
+                {
+                    Cli = canonicalCli,
+                    Ok = false,
+                    ExitCode = 3,
+                    Transport = "policy",
+                    DurationMs = sw.ElapsedMilliseconds,
+                    ErrorCode = "PROFILE_CLI_NOT_ALLOWED",
+                    ProfilePath = profileLoad.Path,
+                    AppliedProfile = appliedProfile,
+                    EffectiveTarget = BuildEffectiveTarget(canonicalCli, effectiveCwd, "policy", portalPid: profilePortalPid),
+                    StdErr = cliBlockReason
+                };
+            }
+
             if (profileLoad.Found && profileLoad.Profile != null && profileLoad.Profile.ReadOnly &&
                 ProjectProfile.IsMutatingInvocation(canonicalCli, cliArgs, out var blockReason))
             {
@@ -442,6 +633,8 @@ namespace Start.Cli
                     DurationMs = sw.ElapsedMilliseconds,
                     ErrorCode = "PROFILE_READ_ONLY_BLOCKED",
                     ProfilePath = profileLoad.Path,
+                    AppliedProfile = appliedProfile,
+                    EffectiveTarget = BuildEffectiveTarget(canonicalCli, effectiveCwd, "policy", portalPid: profilePortalPid),
                     StdErr = blockReason
                 };
             }
@@ -458,6 +651,9 @@ namespace Start.Cli
                     ExitCode = cmdOut.ExitCode,
                     Transport = "in-process",
                     DurationMs = sw.ElapsedMilliseconds,
+                    ProfilePath = profileLoad.Found ? profileLoad.Path : null,
+                    AppliedProfile = appliedProfile,
+                    EffectiveTarget = BuildEffectiveTarget("codyte", effectiveCwd, "in-process"),
                     StdOut = text ?? string.Empty
                 };
             }
@@ -494,19 +690,31 @@ namespace Start.Cli
                 Env = hostEnv
             };
 
-            var sendRes = CliDaemonClient.TrySendDetailed(pipeName, daemonReq, effectiveConnectMs, effectiveQueueMs, effectiveExecMs);
+            RecordHubDispatched(daemonReq.RequestId, canonicalCli, pipeName, detectedWorkerMajor);
+            Action<string, CliDaemonResponse> onLateCompletion = (rid, lateResp) =>
+                RecordHubCompleted(rid, lateResp);
+
+            var sendRes = CliDaemonClient.TrySendDetailed(
+                pipeName, daemonReq, effectiveConnectMs, effectiveQueueMs, effectiveExecMs, onLateCompletion);
             if (sendRes.Status == CliDaemonSendStatus.Completed && sendRes.Response != null)
             {
                 sw.Stop();
-                return BuildDaemonRawResult(canonicalCli, sendRes, sw.ElapsedMilliseconds, detectedWorkerMajor);
+                RecordHubCompleted(sendRes.RequestId, sendRes.Response, sendRes.ExecMs, sendRes.QueueMs);
+                return BuildDaemonRawResult(
+                    canonicalCli, pipeName, effectiveCwd, sendRes, sw.ElapsedMilliseconds,
+                    detectedWorkerMajor, profileLoad.Path, appliedProfile);
             }
 
             // CRITICAL: Once the daemon accepted/dispatched the request, NEVER auto-retry or fall back to standalone process.
             if (sendRes.Dispatched)
             {
                 sw.Stop();
-                return BuildDispatchedFailureResult(canonicalCli, sendRes, sw.ElapsedMilliseconds, detectedWorkerMajor);
+                return BuildDispatchedFailureResult(
+                    canonicalCli, pipeName, effectiveCwd, sendRes, sw.ElapsedMilliseconds,
+                    detectedWorkerMajor, profileLoad.Path, appliedProfile);
             }
+
+            RemoveHubRequestIfUndispatched(daemonReq.RequestId);
 
             var launch = ResolveCliLaunch(env, product);
             if (launch == null)
@@ -520,6 +728,9 @@ namespace Start.Cli
                     Transport = "none",
                     DurationMs = sw.ElapsedMilliseconds,
                     WorkerMajor = detectedWorkerMajor,
+                    ProfilePath = profileLoad.Found ? profileLoad.Path : null,
+                    AppliedProfile = appliedProfile,
+                    EffectiveTarget = BuildEffectiveTarget(canonicalCli, effectiveCwd, "none", workerMajor: detectedWorkerMajor, portalPid: profilePortalPid),
                     StdErr = product.Name + " is not installed. Run: codyte install " + product.Id + " --apply"
                 };
             }
@@ -529,6 +740,7 @@ namespace Start.Cli
 
             if (autoDaemon && launch.IsDirectExe)
             {
+                RecordHubDispatched(daemonReq.RequestId, canonicalCli, pipeName, detectedWorkerMajor);
                 var startRes = CliDaemonClient.EnsureStartedAndSendDetailed(
                     pipeName,
                     launch.FileName,
@@ -539,19 +751,27 @@ namespace Start.Cli
                     effectiveQueueMs,
                     effectiveExecMs,
                     effectiveCwd,
-                    hostEnv);
+                    hostEnv,
+                    onLateCompletion);
 
                 if (startRes.SendResult != null && startRes.SendResult.Status == CliDaemonSendStatus.Completed && startRes.SendResult.Response != null)
                 {
                     sw.Stop();
-                    return BuildDaemonRawResult(canonicalCli, startRes.SendResult, sw.ElapsedMilliseconds, detectedWorkerMajor);
+                    RecordHubCompleted(startRes.SendResult.RequestId, startRes.SendResult.Response, startRes.SendResult.ExecMs, startRes.SendResult.QueueMs);
+                    return BuildDaemonRawResult(
+                        canonicalCli, pipeName, effectiveCwd, startRes.SendResult, sw.ElapsedMilliseconds,
+                        detectedWorkerMajor, profileLoad.Path, appliedProfile);
                 }
 
                 if (startRes.SendResult != null && startRes.SendResult.Dispatched)
                 {
                     sw.Stop();
-                    return BuildDispatchedFailureResult(canonicalCli, startRes.SendResult, sw.ElapsedMilliseconds, detectedWorkerMajor);
+                    return BuildDispatchedFailureResult(
+                        canonicalCli, pipeName, effectiveCwd, startRes.SendResult, sw.ElapsedMilliseconds,
+                        detectedWorkerMajor, profileLoad.Path, appliedProfile);
                 }
+
+                RemoveHubRequestIfUndispatched(daemonReq.RequestId);
 
                 fallbackReason = startRes.FallbackReason;
                 if (startRes.IncompatibleDaemonServe)
@@ -571,17 +791,30 @@ namespace Start.Cli
                 DurationMs = sw.ElapsedMilliseconds,
                 ExecMs = sw.ElapsedMilliseconds,
                 WorkerMajor = detectedWorkerMajor,
+                PortalPid = profilePortalPid,
                 RuntimeCompatible = runtimeCompatible,
                 FallbackReason = fallbackReason,
+                ProfilePath = profileLoad.Found ? profileLoad.Path : null,
+                AppliedProfile = appliedProfile,
+                EffectiveTarget = BuildEffectiveTarget(canonicalCli, effectiveCwd, "process", executable: launch.FileName, workerMajor: detectedWorkerMajor, portalPid: profilePortalPid),
                 StdOut = procRes.StdOut ?? string.Empty,
                 StdErr = procRes.StdErr ?? string.Empty
             };
         }
 
-        private static RawCallResult BuildDaemonRawResult(string canonicalCli, CliDaemonSendResult sendRes, long totalMs, int? detectedWorkerMajor)
+        private static RawCallResult BuildDaemonRawResult(
+            string canonicalCli,
+            string pipeName,
+            string effectiveCwd,
+            CliDaemonSendResult sendRes,
+            long totalMs,
+            int? detectedWorkerMajor,
+            string profilePath,
+            object appliedProfile)
         {
             var resp = sendRes.Response;
             ExtractDiagnostics(resp.Extra, out var extraMajor, out var portalPid, out var extraCompat);
+            var effectiveMajor = extraMajor ?? detectedWorkerMajor;
             return new RawCallResult
             {
                 Cli = canonicalCli,
@@ -595,15 +828,26 @@ namespace Start.Cli
                 ConnectMs = sendRes.ConnectMs,
                 QueueMs = sendRes.QueueMs >= 0 ? (long?)sendRes.QueueMs : null,
                 ExecMs = sendRes.ExecMs >= 0 ? (long?)sendRes.ExecMs : null,
-                WorkerMajor = extraMajor ?? detectedWorkerMajor,
+                WorkerMajor = effectiveMajor,
                 PortalPid = portalPid,
                 RuntimeCompatible = extraCompat,
+                ProfilePath = profilePath,
+                AppliedProfile = appliedProfile,
+                EffectiveTarget = BuildEffectiveTarget(canonicalCli, effectiveCwd, "daemon", pipe: pipeName, workerMajor: effectiveMajor, portalPid: portalPid),
                 StdOut = resp.Stdout ?? string.Empty,
                 StdErr = resp.Stderr ?? string.Empty
             };
         }
 
-        private static RawCallResult BuildDispatchedFailureResult(string canonicalCli, CliDaemonSendResult sendRes, long totalMs, int? detectedWorkerMajor)
+        private static RawCallResult BuildDispatchedFailureResult(
+            string canonicalCli,
+            string pipeName,
+            string effectiveCwd,
+            CliDaemonSendResult sendRes,
+            long totalMs,
+            int? detectedWorkerMajor,
+            string profilePath,
+            object appliedProfile)
         {
             var timedOut = sendRes.Status == CliDaemonSendStatus.ExecTimeout;
             return new RawCallResult
@@ -619,6 +863,9 @@ namespace Start.Cli
                 ConnectMs = sendRes.ConnectMs,
                 ExecMs = sendRes.ExecMs,
                 WorkerMajor = detectedWorkerMajor,
+                ProfilePath = profilePath,
+                AppliedProfile = appliedProfile,
+                EffectiveTarget = BuildEffectiveTarget(canonicalCli, effectiveCwd, "daemon", pipe: pipeName, workerMajor: detectedWorkerMajor),
                 StdOut = string.Empty,
                 StdErr = sendRes.Error ?? (timedOut ? "Daemon execution deadline expired." : "Daemon transport error after dispatch.")
             };
@@ -790,7 +1037,7 @@ namespace Start.Cli
             }
 
             var wrapperOverhead = 110;
-            var perItemOverhead = 240;
+            var perItemOverhead = 360;
             var contentBudget = Math.Max(64 * n, maxBytes - wrapperOverhead - n * perItemOverhead);
             var allocs = Waterfill(needs, contentBudget);
 
@@ -844,6 +1091,9 @@ namespace Start.Cli
                     exitCode = r.ExitCode,
                     transport = r.Transport,
                     code = r.ErrorCode,
+                    profilePath = r.ProfilePath,
+                    appliedProfile = r.AppliedProfile,
+                    effectiveTarget = r.EffectiveTarget,
                     durationMs = r.DurationMs,
                     truncated = v.Truncated,
                     shownBytes = v.ShownBytes,
@@ -1007,20 +1257,92 @@ namespace Start.Cli
             {
                 case "status":
                 {
+                    var reqId = string.IsNullOrWhiteSpace(requestId) ? null : requestId.Trim();
                     var req = new CliDaemonRequest
                     {
                         Version = CliDaemon.ProtocolVersion,
                         Op = "status",
-                        RequestId = string.IsNullOrWhiteSpace(requestId) ? null : requestId.Trim(),
+                        RequestId = reqId,
                         Args = Array.Empty<string>(),
                         Cwd = Directory.GetCurrentDirectory(),
                         Env = hostEnv
                     };
 
-                    if (CliDaemonClient.TrySend(pipeName, req, CliDaemon.DefaultConnectTimeoutMs, out var resp))
+                    var daemonRunning = CliDaemonClient.TrySend(pipeName, req, CliDaemon.DefaultConnectTimeoutMs, out var resp);
+                    var retentionSec = CliDaemon.DefaultRequestRetentionSeconds;
+
+                    if (reqId == null)
+                    {
+                        if (daemonRunning)
+                        {
+                            ExtractDiagnostics(resp.Extra, out var extraMajor, out var portalPid, out var extraCompat);
+                            return (HubCommands.Serialize(new
+                            {
+                                ok = true,
+                                cli = product.Command,
+                                action = "status",
+                                running = true,
+                                pipe = pipeName,
+                                daemonPid = resp.DaemonPid,
+                                uptimeMs = resp.UptimeMs,
+                                idleRemainingMs = resp.IdleRemainingMs,
+                                requestsServed = resp.RequestsServed,
+                                warm = resp.Warm,
+                                retentionWindowSec = retentionSec,
+                                requestId = (string)null,
+                                opStatus = (string)null,
+                                workerMajor = extraMajor ?? detectedMajor,
+                                portalPid,
+                                runtimeCompatible = extraCompat,
+                                extra = resp.Extra
+                            }), false);
+                        }
+
+                        return (HubCommands.Serialize(new
+                        {
+                            ok = true,
+                            cli = product.Command,
+                            action = "status",
+                            running = false,
+                            pipe = pipeName,
+                            retentionWindowSec = retentionSec,
+                            requestId = (string)null,
+                            opStatus = (string)null,
+                            workerMajor = detectedMajor
+                        }), false);
+                    }
+
+                    // Request-specific lookup: combine daemon record + Hub tracked records (never return requestId:null or opStatus:null).
+                    var daemonHasStatus = daemonRunning && resp != null &&
+                        !string.IsNullOrWhiteSpace(resp.OpStatus) &&
+                        !string.Equals(resp.OpStatus, "unknown", StringComparison.OrdinalIgnoreCase);
+
+                    TryGetHubRequest(reqId, out var hubRec);
+
+                    if (daemonHasStatus)
                     {
                         ExtractDiagnostics(resp.Extra, out var extraMajor, out var portalPid, out var extraCompat);
-                        return (HubCommands.Serialize(new
+                        var resolvedQueueMs = resp.QueueMs >= 0 ? (long?)resp.QueueMs : (hubRec != null && hubRec.QueueMs >= 0 ? (long?)hubRec.QueueMs : null);
+                        var resolvedExecMs = resp.ExecMs >= 0 ? (long?)resp.ExecMs : (hubRec != null && hubRec.ExecMs >= 0 ? (long?)hubRec.ExecMs : null);
+                        bool? completedOk = null;
+                        int? completedExitCode = null;
+                        if (resp.Extra != null)
+                        {
+                            if (resp.Extra.ContainsKey("completedOk"))
+                                completedOk = CliDaemonJson.GetBool(resp.Extra, "completedOk", true);
+                            if (resp.Extra.ContainsKey("completedExitCode"))
+                                completedExitCode = CliDaemonJson.GetInt(resp.Extra, "completedExitCode", 0);
+                            var extraRet = CliDaemonJson.GetInt(resp.Extra, "retentionWindowSec", -1);
+                            if (extraRet > 0) retentionSec = extraRet;
+                        }
+                        if (!completedOk.HasValue && hubRec != null) completedOk = hubRec.Ok;
+                        if (!completedExitCode.HasValue && hubRec != null) completedExitCode = hubRec.ExitCode;
+
+                        var termOut = !string.IsNullOrEmpty(resp.Stdout) ? resp.Stdout : (hubRec?.Stdout ?? string.Empty);
+                        var termErr = !string.IsNullOrEmpty(resp.Stderr) ? resp.Stderr : (hubRec?.Stderr ?? string.Empty);
+                        var hasJsonOut = TryParseJsonElement(termOut, out var parsedTerm);
+
+                        var payloadJson = HubCommands.Serialize(new
                         {
                             ok = true,
                             cli = product.Command,
@@ -1032,28 +1354,77 @@ namespace Start.Cli
                             idleRemainingMs = resp.IdleRemainingMs,
                             requestsServed = resp.RequestsServed,
                             warm = resp.Warm,
-                            requestId = resp.RequestId,
+                            retentionWindowSec = retentionSec,
+                            requestId = reqId,
                             opStatus = resp.OpStatus,
-                            queueMs = resp.QueueMs >= 0 ? (long?)resp.QueueMs : null,
-                            execMs = resp.ExecMs >= 0 ? (long?)resp.ExecMs : null,
-                            workerMajor = extraMajor ?? detectedMajor,
-                            portalPid,
+                            completedOk,
+                            completedExitCode,
+                            queueMs = resolvedQueueMs,
+                            execMs = resolvedExecMs,
+                            workerMajor = extraMajor ?? hubRec?.WorkerMajor ?? detectedMajor,
+                            portalPid = portalPid ?? hubRec?.PortalPid,
                             runtimeCompatible = extraCompat,
+                            output = hasJsonOut ? (object)parsedTerm : null,
+                            stdout = !hasJsonOut && !string.IsNullOrEmpty(termOut) ? termOut : null,
+                            stderr = string.IsNullOrEmpty(termErr) ? null : termErr,
                             extra = resp.Extra
-                        }), false);
+                        });
+                        var bounded = CliOutputGuard.EnforceForCurrentHost(payloadJson, env.ScratchDir, "mcp-daemon-status", "START_CLI_OUTPUT_LIMIT", env.GetEnv);
+                        return (bounded, false);
                     }
 
-                    return (HubCommands.Serialize(new
+                    if (hubRec != null)
                     {
-                        ok = true,
+                        var hasJsonOut = TryParseJsonElement(hubRec.Stdout, out var parsedTerm);
+                        var payloadJson = HubCommands.Serialize(new
+                        {
+                            ok = true,
+                            cli = product.Command,
+                            action = "status",
+                            running = daemonRunning,
+                            pipe = pipeName,
+                            daemonPid = hubRec.DaemonPid ?? (daemonRunning ? (int?)resp.DaemonPid : null),
+                            uptimeMs = daemonRunning ? (long?)resp.UptimeMs : null,
+                            retentionWindowSec = retentionSec,
+                            source = "hub-tracker",
+                            requestId = reqId,
+                            opStatus = hubRec.OpStatus ?? "running",
+                            completedOk = hubRec.Ok,
+                            completedExitCode = hubRec.ExitCode,
+                            queueMs = hubRec.QueueMs >= 0 ? (long?)hubRec.QueueMs : null,
+                            execMs = hubRec.ExecMs >= 0 ? (long?)hubRec.ExecMs : null,
+                            workerMajor = hubRec.WorkerMajor ?? detectedMajor,
+                            portalPid = hubRec.PortalPid,
+                            output = hasJsonOut ? (object)parsedTerm : null,
+                            stdout = !hasJsonOut && !string.IsNullOrEmpty(hubRec.Stdout) ? hubRec.Stdout : null,
+                            stderr = string.IsNullOrEmpty(hubRec.Stderr) ? null : hubRec.Stderr
+                        });
+                        var bounded = CliOutputGuard.EnforceForCurrentHost(payloadJson, env.ScratchDir, "mcp-daemon-status", "START_CLI_OUTPUT_LIMIT", env.GetEnv);
+                        return (bounded, false);
+                    }
+
+                    if (daemonRunning && resp?.Extra != null)
+                    {
+                        var extraRet = CliDaemonJson.GetInt(resp.Extra, "retentionWindowSec", -1);
+                        if (extraRet > 0) retentionSec = extraRet;
+                    }
+
+                    var unknownJson = HubCommands.Serialize(new
+                    {
+                        ok = false,
+                        code = "UNKNOWN_REQUEST",
                         cli = product.Command,
                         action = "status",
-                        running = false,
+                        running = daemonRunning,
                         pipe = pipeName,
-                        requestId = string.IsNullOrWhiteSpace(requestId) ? null : requestId.Trim(),
-                        opStatus = string.IsNullOrWhiteSpace(requestId) ? null : "unknown",
-                        workerMajor = detectedMajor
-                    }), false);
+                        daemonPid = daemonRunning ? (int?)resp.DaemonPid : null,
+                        retentionWindowSec = retentionSec,
+                        requestId = reqId,
+                        opStatus = "unknown",
+                        workerMajor = detectedMajor,
+                        error = "Unknown or expired requestId '" + reqId + "' (retentionWindowSec=" + retentionSec + ")."
+                    });
+                    return (unknownJson, true);
                 }
 
                 case "stop":
@@ -1350,7 +1721,7 @@ namespace Start.Cli
             return true;
         }
 
-        internal static CliLaunchSpec ResolveCliLaunch(HubEnvironment env, ProductSpec p)
+        private static List<string> ResolveCandidateDirs(HubEnvironment env, ProductSpec p)
         {
             var candidateDirs = new List<string>();
             void AddDir(string d)
@@ -1366,8 +1737,12 @@ namespace Start.Cli
             if (!string.IsNullOrWhiteSpace(p.Slug))
                 AddDir(Path.Combine(env.UserProfileDir, ".agents", "skills", p.Slug));
             AddDir(Path.Combine(env.InstallRoot, p.InstallFolder));
+            return candidateDirs;
+        }
 
-            // 1. Prefer direct native executables (.exe) to bypass cmd/pwsh overhead.
+        internal static CliLaunchSpec ResolveDirectExeLaunch(HubEnvironment env, ProductSpec p)
+        {
+            var candidateDirs = ResolveCandidateDirs(env, p);
             foreach (var dir in candidateDirs)
             {
                 var exeCandidates = new List<string>
@@ -1390,6 +1765,47 @@ namespace Start.Cli
             var binExe = Path.Combine(env.LocalBinDir, p.Command + ".exe");
             if (File.Exists(binExe))
                 return new CliLaunchSpec { FileName = binExe, IsDirectExe = true, InstallDir = env.LocalBinDir };
+
+            return null;
+        }
+
+        internal static CliLaunchSpec ResolvePs1ShimLaunch(HubEnvironment env, ProductSpec p)
+        {
+            var candidateDirs = ResolveCandidateDirs(env, p);
+            foreach (var dir in candidateDirs)
+            {
+                var ps1Candidates = new List<string>
+                {
+                    Path.Combine(dir, "scripts", p.Command + ".ps1"),
+                    Path.Combine(dir, p.Command + ".ps1")
+                };
+                if (string.Equals(p.Id, "revit", StringComparison.OrdinalIgnoreCase))
+                    ps1Candidates.Add(Path.Combine(dir, "scripts", "rvt.ps1"));
+
+                foreach (var ps1 in ps1Candidates)
+                {
+                    if (File.Exists(ps1))
+                    {
+                        return new CliLaunchSpec
+                        {
+                            FileName = "pwsh",
+                            PrefixArgs = new[] { "-NoProfile", "-File", ps1 },
+                            IsDirectExe = false,
+                            InstallDir = dir
+                        };
+                    }
+                }
+            }
+            return null;
+        }
+
+        internal static CliLaunchSpec ResolveCliLaunch(HubEnvironment env, ProductSpec p)
+        {
+            var directExe = ResolveDirectExeLaunch(env, p);
+            if (directExe != null)
+                return directExe;
+
+            var candidateDirs = ResolveCandidateDirs(env, p);
 
             // 2. Python entrypoints (e.g. proj.py).
             foreach (var dir in candidateDirs)
@@ -1417,29 +1833,9 @@ namespace Start.Cli
             }
 
             // 3. PowerShell scripts (.ps1).
-            foreach (var dir in candidateDirs)
-            {
-                var ps1Candidates = new List<string>
-                {
-                    Path.Combine(dir, "scripts", p.Command + ".ps1")
-                };
-                if (string.Equals(p.Id, "revit", StringComparison.OrdinalIgnoreCase))
-                    ps1Candidates.Add(Path.Combine(dir, "scripts", "rvt.ps1"));
-
-                foreach (var ps1 in ps1Candidates)
-                {
-                    if (File.Exists(ps1))
-                    {
-                        return new CliLaunchSpec
-                        {
-                            FileName = "pwsh",
-                            PrefixArgs = new[] { "-NoProfile", "-File", ps1 },
-                            IsDirectExe = false,
-                            InstallDir = dir
-                        };
-                    }
-                }
-            }
+            var ps1Shim = ResolvePs1ShimLaunch(env, p);
+            if (ps1Shim != null)
+                return ps1Shim;
 
             // 4. Fallback .cmd shims.
             foreach (var dir in candidateDirs)

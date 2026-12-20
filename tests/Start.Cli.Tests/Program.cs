@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -55,6 +56,10 @@ namespace Start.Cli.Tests
             await RunAsync("Profile_InitShowValidate_And_McpReadOnlyEnforcement", TestProfileAndMcpReadOnlyGuardAsync);
             await RunAsync("Trace_MockedProjAndTia_CombinesChainAndDetectsBrokenLinks", TestTraceMockedProjAndTiaAsync);
             await RunAsync("Feedback_Apply_RedactsUserAndProjectPaths", TestFeedbackRedactionAsync);
+            await RunAsync("A4_RequestTracking_HubFallback_And_UnknownRequest", TestA4RequestTrackingAndUnknownRequestAsync);
+            await RunAsync("A5_AllowedClis_EnforcedAcrossRunBatchAndTrace", TestA5AllowedClisEnforcementAsync);
+            await RunAsync("A6_TraceCapabilities_WinccClassic_ApprovedSources_And_BenchParity", TestA6TraceCapabilitiesAndBenchParityAsync);
+            await RunAsync("A1_ProjCmd_PreservesNonZeroExitCodes", TestProjCmdExitCodePropagationAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -1465,6 +1470,499 @@ namespace Start.Cli.Tests
                 Assert(!redactedSample.Contains("CarlosSecret") && !redactedSample.Contains("AcmeSecretPlant"), "no leaked names: " + redactedSample);
             }
             finally { Cleanup(root); }
+        }
+
+        private static async Task TestA4RequestTrackingAndUnknownRequestAsync()
+        {
+            var env = CreateSandbox(out var root);
+            var pipeName = "start-cli-test-a4-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            env.GetEnv = k => k == "START_CLI_PIPE_TIA" ? pipeName : null;
+
+            try
+            {
+                // 1. Updated CliDaemonServer: timeout -> finishes -> terminal stdout + retentionWindowSec + UNKNOWN_REQUEST
+                using (var server = new CliDaemonServer(
+                    pipeName,
+                    req =>
+                    {
+                        Thread.Sleep(350);
+                        return new CliDaemonResponse
+                        {
+                            Ok = true,
+                            ExitCode = 0,
+                            Stdout = "{\"done\":\"slow\",\"value\":42}"
+                        };
+                    },
+                    idleTimeoutMs: 15000))
+                {
+                    server.Start();
+
+                    var runLine = await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_run\",\"arguments\":{\"cli\":\"tia\",\"args\":[\"info\"],\"execTimeoutMs\":80,\"connectTimeoutMs\":500}}}");
+                    string reqId;
+                    using (var doc = JsonDocument.Parse(runLine))
+                    {
+                        var p = JsonDocument.Parse(doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()).RootElement;
+                        Assert(p.GetProperty("exitCode").GetInt32() == 124, "execTimeoutMs returns 124");
+                        Assert(p.GetProperty("timedOut").GetBoolean(), "timedOut=true");
+                        reqId = p.GetProperty("requestId").GetString();
+                        Assert(!string.IsNullOrWhiteSpace(reqId), "requestId non-empty");
+                    }
+
+                    Thread.Sleep(450);
+
+                    var statusLine = await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_daemon\",\"arguments\":{\"cli\":\"tia\",\"action\":\"status\",\"requestId\":\"" + reqId + "\"}}}");
+                    using (var doc = JsonDocument.Parse(statusLine))
+                    {
+                        var res = doc.RootElement.GetProperty("result");
+                        Assert(!res.GetProperty("isError").GetBoolean(), "completed status not error");
+                        using (var p = JsonDocument.Parse(res.GetProperty("content")[0].GetProperty("text").GetString()))
+                        {
+                            var rootEl = p.RootElement;
+                            Assert(rootEl.GetProperty("requestId").GetString() == reqId, "requestId echoed");
+                            Assert(rootEl.GetProperty("opStatus").GetString() == "completed", "opStatus=completed");
+                            Assert(rootEl.GetProperty("completedOk").GetBoolean(), "completedOk=true");
+                            Assert(rootEl.GetProperty("completedExitCode").GetInt32() == 0, "completedExitCode=0");
+                            Assert(rootEl.GetProperty("retentionWindowSec").GetInt32() > 0, "retentionWindowSec exposed");
+                            Assert(rootEl.GetProperty("output").GetProperty("value").GetInt32() == 42, "terminal result payload returned");
+                        }
+                    }
+
+                    // Unknown requestId returns UNKNOWN_REQUEST + retentionWindowSec (never requestId:null, opStatus:null)
+                    var unknownLine = await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_daemon\",\"arguments\":{\"cli\":\"tia\",\"action\":\"status\",\"requestId\":\"missing-req-999\"}}}");
+                    using (var doc = JsonDocument.Parse(unknownLine))
+                    {
+                        var res = doc.RootElement.GetProperty("result");
+                        Assert(res.GetProperty("isError").GetBoolean(), "unknown requestId sets isError=true");
+                        using (var p = JsonDocument.Parse(res.GetProperty("content")[0].GetProperty("text").GetString()))
+                        {
+                            var rootEl = p.RootElement;
+                            Assert(!rootEl.GetProperty("ok").GetBoolean(), "ok=false");
+                            Assert(rootEl.GetProperty("code").GetString() == "UNKNOWN_REQUEST", "code=UNKNOWN_REQUEST");
+                            Assert(rootEl.GetProperty("requestId").GetString() == "missing-req-999", "requested id echoed");
+                            Assert(rootEl.GetProperty("opStatus").GetString() == "unknown", "opStatus=unknown");
+                            Assert(rootEl.GetProperty("retentionWindowSec").GetInt32() > 0, "retentionWindowSec exposed on unknown");
+                        }
+                    }
+                }
+
+                // 2. Simulated legacy daemon that returns requestId:null, opStatus:null on op=status -> Hub tracker still resolves!
+                var legacyPipe = "start-cli-test-legacy-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                env.GetEnv = k => k == "START_CLI_PIPE_TIA" ? legacyPipe : null;
+                using (var cts = new CancellationTokenSource())
+                {
+                    var legacyTask = Task.Run(async () =>
+                    {
+                        for (var conn = 0; conn < 4 && !cts.IsCancellationRequested; conn++)
+                        {
+                            var pipe = new NamedPipeServerStream(legacyPipe, PipeDirection.InOut, 4, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                            try
+                            {
+                                await pipe.WaitForConnectionAsync(cts.Token).ConfigureAwait(false);
+                            }
+                            catch
+                            {
+                                pipe.Dispose();
+                                break;
+                            }
+                            var s = pipe;
+                            _ = Task.Run(async () =>
+                            {
+                                try
+                                {
+                                    using (s)
+                                    using (var reader = new StreamReader(s, new UTF8Encoding(false), false, 4096, true))
+                                    using (var writer = new StreamWriter(s, new UTF8Encoding(false), 4096, true) { AutoFlush = true, NewLine = "\n" })
+                                    {
+                                        var line = await reader.ReadLineAsync().ConfigureAwait(false);
+                                        if (string.IsNullOrWhiteSpace(line)) return;
+                                        var req = CliDaemonRequest.FromJson(line);
+                                        if (req.Op == "status")
+                                        {
+                                            // Legacy daemon ignores requestId and returns daemon health only (no requestId/opStatus)
+                                            await writer.WriteLineAsync("{\"v\":1,\"ok\":true,\"exitCode\":0,\"stdout\":\"\",\"stderr\":\"\",\"daemonPid\":7777,\"uptimeMs\":100,\"requestsServed\":1,\"warm\":true}").ConfigureAwait(false);
+                                        }
+                                        else
+                                        {
+                                            await Task.Delay(250).ConfigureAwait(false);
+                                            await writer.WriteLineAsync("{\"v\":1,\"ok\":true,\"exitCode\":0,\"stdout\":\"{\\\"legacy\\\":true,\\\"done\\\":99}\",\"stderr\":\"\",\"daemonPid\":7777,\"uptimeMs\":400,\"requestsServed\":2,\"warm\":true}").ConfigureAwait(false);
+                                        }
+                                    }
+                                }
+                                catch { }
+                            });
+                        }
+                    });
+
+                    await Task.Delay(60);
+                    var legacyRunLine = await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_run\",\"arguments\":{\"cli\":\"tia\",\"args\":[\"info\"],\"execTimeoutMs\":80,\"connectTimeoutMs\":500}}}");
+                    string legacyReqId;
+                    using (var doc = JsonDocument.Parse(legacyRunLine))
+                    {
+                        var p = JsonDocument.Parse(doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()).RootElement;
+                        legacyReqId = p.GetProperty("requestId").GetString();
+                    }
+
+                    await Task.Delay(400);
+                    var legacyStatusLine = await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_daemon\",\"arguments\":{\"cli\":\"tia\",\"action\":\"status\",\"requestId\":\"" + legacyReqId + "\"}}}");
+                    using (var doc = JsonDocument.Parse(legacyStatusLine))
+                    {
+                        var res = doc.RootElement.GetProperty("result");
+                        Assert(!res.GetProperty("isError").GetBoolean(), "legacy daemon status resolved by Hub tracker");
+                        using (var p = JsonDocument.Parse(res.GetProperty("content")[0].GetProperty("text").GetString()))
+                        {
+                            var rootEl = p.RootElement;
+                            Assert(rootEl.GetProperty("requestId").GetString() == legacyReqId, "Hub preserved requestId");
+                            Assert(rootEl.GetProperty("opStatus").GetString() == "completed", "Hub captured late completion");
+                            Assert(rootEl.GetProperty("completedOk").GetBoolean(), "completedOk=true from Hub late capture");
+                            Assert(rootEl.GetProperty("output").GetProperty("done").GetInt32() == 99, "terminal JSON captured from late pipe read");
+                            Assert(rootEl.GetProperty("retentionWindowSec").GetInt32() > 0, "retentionWindowSec exposed");
+                        }
+                    }
+
+                    cts.Cancel();
+                }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestA5AllowedClisEnforcementAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var projWork = Path.Combine(root, "scoped-proj");
+                Directory.CreateDirectory(projWork);
+                File.WriteAllText(Path.Combine(projWork, ".codyte.json"), JsonSerializer.Serialize(new
+                {
+                    schema = "codyte-profile/v1",
+                    projectName = "scoped-proj",
+                    readOnly = true,
+                    allowedClis = new[] { "proj" }
+                }), Encoding.UTF8);
+
+                var projDir = Path.Combine(env.InstallRoot, "proj-cli");
+                var tiaDir = Path.Combine(env.InstallRoot, "tia-portal-cli");
+                Directory.CreateDirectory(projDir);
+                Directory.CreateDirectory(tiaDir);
+                File.WriteAllText(Path.Combine(projDir, "proj.cmd"), "@echo off\r\n", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(tiaDir, "tia.cmd"), "@echo off\r\n", Encoding.ASCII);
+
+                env.GetEnv = k =>
+                {
+                    if (k == "START_CLI_PIPE_TIA") return "start-cli-absent-a5-tia-" + Guid.NewGuid().ToString("N");
+                    if (k == "START_CLI_PIPE_PROJ") return "start-cli-absent-a5-proj-" + Guid.NewGuid().ToString("N");
+                    return null;
+                };
+
+                var executedClis = new List<string>();
+                env.RunProcess = (exe, a, wd) =>
+                {
+                    var joined = string.Join(" ", a ?? Array.Empty<string>());
+                    executedClis.Add(joined);
+                    if (joined.Contains("proj.cmd"))
+                        return new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true,\"verb\":\"help\"}" };
+                    return new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true}" };
+                };
+
+                // 1. cli_run: innocuous read-only `tia --version` MUST be blocked when allowedClis=["proj"]
+                var blockedRun = await McpServer.HandleLineAsync(env, JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0",
+                    id = 1,
+                    method = "tools/call",
+                    @params = new { name = "cli_run", arguments = new { cli = "tia", args = new[] { "--version" }, cwd = projWork } }
+                }));
+                using (var doc = JsonDocument.Parse(blockedRun))
+                {
+                    var res = doc.RootElement.GetProperty("result");
+                    Assert(res.GetProperty("isError").GetBoolean(), "disallowed cli_run isError=true");
+                    using (var p = JsonDocument.Parse(res.GetProperty("content")[0].GetProperty("text").GetString()))
+                    {
+                        var rootEl = p.RootElement;
+                        Assert(rootEl.GetProperty("code").GetString() == "PROFILE_CLI_NOT_ALLOWED", "code=PROFILE_CLI_NOT_ALLOWED");
+                        Assert(rootEl.GetProperty("appliedProfile").GetProperty("projectName").GetString() == "scoped-proj", "appliedProfile present");
+                        Assert(rootEl.GetProperty("effectiveTarget").GetProperty("cli").GetString() == "tia", "effectiveTarget.cli=tia");
+                    }
+                }
+                Assert(executedClis.Count == 0, "disallowed tia --version must not invoke process");
+
+                // 2. cli_run: allowed `proj` succeeds and publishes appliedProfile + effectiveTarget
+                var allowedRun = await McpServer.HandleLineAsync(env, JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0",
+                    id = 2,
+                    method = "tools/call",
+                    @params = new { name = "cli_run", arguments = new { cli = "proj", args = new[] { "help", "--json" }, cwd = projWork } }
+                }));
+                using (var doc = JsonDocument.Parse(allowedRun))
+                {
+                    var res = doc.RootElement.GetProperty("result");
+                    Assert(!res.GetProperty("isError").GetBoolean(), "allowed proj cli_run succeeds");
+                    using (var p = JsonDocument.Parse(res.GetProperty("content")[0].GetProperty("text").GetString()))
+                    {
+                        var rootEl = p.RootElement;
+                        Assert(rootEl.GetProperty("appliedProfile").GetProperty("allowedClis")[0].GetString() == "proj", "appliedProfile.allowedClis exposed");
+                        Assert(rootEl.GetProperty("effectiveTarget").GetProperty("cli").GetString() == "proj", "effectiveTarget.cli=proj");
+                    }
+                }
+                Assert(executedClis.Count == 1, "proj executed once");
+
+                // 3. cli_batch: proj allowed, tia blocked with PROFILE_CLI_NOT_ALLOWED
+                var batchLine = await McpServer.HandleLineAsync(env, JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0",
+                    id = 3,
+                    method = "tools/call",
+                    @params = new
+                    {
+                        name = "cli_batch",
+                        arguments = new
+                        {
+                            parallel = false,
+                            calls = new object[]
+                            {
+                                new { cli = "proj", args = new[] { "help", "--json" }, cwd = projWork },
+                                new { cli = "tia", args = new[] { "--version" }, cwd = projWork }
+                            }
+                        }
+                    }
+                }));
+                using (var doc = JsonDocument.Parse(batchLine))
+                {
+                    using (var p = JsonDocument.Parse(doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()))
+                    {
+                        var results = p.RootElement.GetProperty("results");
+                        Assert(results[0].GetProperty("ok").GetBoolean(), "batch proj allowed");
+                        Assert(!results[1].GetProperty("ok").GetBoolean(), "batch tia blocked");
+                        Assert(results[1].GetProperty("code").GetString() == "PROFILE_CLI_NOT_ALLOWED", "batch item reports PROFILE_CLI_NOT_ALLOWED");
+                        Assert(results[1].TryGetProperty("appliedProfile", out _), "batch item exposes appliedProfile");
+                        Assert(results[1].TryGetProperty("effectiveTarget", out _), "batch item exposes effectiveTarget");
+                    }
+                }
+                Assert(executedClis.Count == 2, "only proj executed in batch, tia never invoked");
+
+                // 4. trace: respects allowedClis=["proj"], marks tia blocked without spawning tia
+                var traceRes = HubCommands.Trace(env, new[] { "FT-101", "--dir", projWork });
+                Assert(traceRes.ExitCode == 0, "trace with blocked plc exits 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(traceRes.Payload)))
+                {
+                    var plc = doc.RootElement.GetProperty("chain").GetProperty("plc");
+                    Assert(plc.GetProperty("status").GetString() == "blocked", "plc marked blocked");
+                    Assert(plc.GetProperty("code").GetString() == "PROFILE_CLI_NOT_ALLOWED", "plc code=PROFILE_CLI_NOT_ALLOWED");
+                }
+                Assert(!executedClis.Exists(c => c.Contains("tia.cmd")), "trace must never invoke disallowed tia");
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestA6TraceCapabilitiesAndBenchParityAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                // --- Part 1: trace capability selection, WinCC Classic, approvedSources, unavailable adapters ---
+                var workDir = Path.Combine(root, "trace-a6");
+                Directory.CreateDirectory(workDir);
+                var screensDir = Path.Combine(workDir, "screens");
+                Directory.CreateDirectory(screensDir);
+                File.WriteAllText(Path.Combine(screensDir, "Main.xml"), "<Document><Hmi.Screen.Screen/></Document>", Encoding.UTF8);
+
+                File.WriteAllText(Path.Combine(workDir, ".codyte.json"), JsonSerializer.Serialize(new
+                {
+                    schema = "codyte-profile/v1",
+                    projectName = "trace-a6",
+                    workerMajor = 19,
+                    docRoots = new[] { "." },
+                    approvedSources = new[] { "IO-List-RevB.xlsx" },
+                    readOnly = true
+                }), Encoding.UTF8);
+
+                var projCliDir = Path.Combine(env.InstallRoot, "proj-cli");
+                var tiaCliDir = Path.Combine(env.InstallRoot, "tia-portal-cli");
+                var cadCliDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                Directory.CreateDirectory(projCliDir);
+                Directory.CreateDirectory(tiaCliDir);
+                Directory.CreateDirectory(Path.Combine(tiaCliDir, "docs"));
+                Directory.CreateDirectory(cadCliDir);
+                File.WriteAllText(Path.Combine(projCliDir, "proj.cmd"), "@echo off\r\n", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(tiaCliDir, "tia.cmd"), "@echo off\r\n", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(tiaCliDir, "docs", "VERBS.md"), "- `trace-index`\n- `hmi-property-report`\n- `capabilities`\n", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(cadCliDir, "cad.cmd"), "@echo off\r\n", Encoding.ASCII);
+
+                var calls = new List<string>();
+                env.RunProcess = (exe, a, wd) =>
+                {
+                    var joined = string.Join(" ", a ?? Array.Empty<string>());
+                    calls.Add(joined);
+                    if (joined.Contains("proj.cmd"))
+                    {
+                        if (joined.Contains("--sources"))
+                            return new ProcessResult { ExitCode = 2, StdErr = "proj tag: error: unrecognized arguments: --sources" };
+                        return new ProcessResult
+                        {
+                            ExitCode = 0,
+                            StdOut = "{\"ok\":true,\"verb\":\"tag\",\"data\":{\"documents\":[{\"rel_path\":\"IO-List-RevB.xlsx\",\"doc_code\":\"IO-B\",\"matches\":[{\"kind\":\"row\",\"location\":\"AI!A2\"}]},{\"rel_path\":\"Old-RevA.xlsx\",\"doc_code\":\"IO-A\",\"matches\":[{\"kind\":\"row\",\"location\":\"AI!A9\"}]}]}}"
+                        };
+                    }
+                    if (joined.Contains("tia.cmd") && joined.Contains("trace-index"))
+                    {
+                        return new ProcessResult
+                        {
+                            ExitCode = 0,
+                            StdOut = "{\"ok\":true,\"hits\":[{\"block\":\"FB_Flow\",\"tag\":\"FT-101\",\"address\":\"%IW100\"}]}"
+                        };
+                    }
+                    if (joined.Contains("tia.cmd") && joined.Contains("hmi-property-report"))
+                    {
+                        return new ProcessResult
+                        {
+                            ExitCode = 0,
+                            StdOut = "{\"schema\":\"tia-hmi-property-report/v1\",\"bindings\":[{\"screen\":\"Main\",\"tag\":\"FT-101\",\"property\":\"Value\"},{\"screen\":\"Main\",\"tag\":\"OTHER\",\"property\":\"Value\"}]}"
+                        };
+                    }
+                    return new ProcessResult { ExitCode = 1, StdErr = "unexpected: " + joined };
+                };
+
+                var dry = HubCommands.Trace(env, new[] { "FT-101", "--dir", workDir, "--dry-run" });
+                Assert(dry.ExitCode == 0 && calls.Count == 0, "dry-run must not spawn processes");
+                var dryJson = HubCommands.Serialize(dry.Payload);
+                Assert(!dryJson.Contains("tia search") && !dryJson.Contains("\"search\""), "dry-run must NEVER plan tia search: " + dryJson);
+                using (var doc = JsonDocument.Parse(dryJson))
+                {
+                    var plan = doc.RootElement.GetProperty("plan");
+                    var docsPlanArgs = string.Join(" ", JsonSerializer.Deserialize<string[]>(plan[0].GetProperty("args").GetRawText()));
+                    Assert(docsPlanArgs.Contains("--sources") && docsPlanArgs.Contains("IO-List-RevB.xlsx"), "dry-run passes approvedSources to proj");
+                    Assert(!plan[1].GetProperty("available").GetBoolean(), "cad marked unavailable without dwg/dxf");
+                    var plcPlanArgs = string.Join(" ", JsonSerializer.Deserialize<string[]>(plan[2].GetProperty("args").GetRawText()));
+                    Assert(plcPlanArgs.Contains("trace-index") && plcPlanArgs.Contains("--query"), "plc plans trace-index --query");
+                    var hmiPlan = plan[3];
+                    Assert(hmiPlan.GetProperty("cli").GetString() == "tia" && hmiPlan.GetProperty("adapter").GetString() == "wincc-classic", "hmi plans tia wincc-classic");
+                }
+
+                var live = HubCommands.Trace(env, new[] { "FT-101", "--dir", workDir });
+                Assert(live.ExitCode == 0, "live trace exit 0");
+                var liveJson = HubCommands.Serialize(live.Payload);
+                Assert(Encoding.UTF8.GetByteCount(liveJson) <= CliOutputGuard.AntigravityMaxBytes, "trace output <= 9.5 KB");
+                Assert(!calls.Exists(c => c.Contains("search")), "live trace must never invoke search");
+                using (var doc = JsonDocument.Parse(liveJson))
+                {
+                    var r = doc.RootElement;
+                    Assert(r.GetProperty("approvedSourcesMode").GetString() == "hub-filtered", "fell back to hub-filtered when proj tag lacks --sources");
+                    var chain = r.GetProperty("chain");
+                    Assert(chain.GetProperty("docs").GetProperty("matchCount").GetInt32() == 1, "approvedSources filtered out Old-RevA.xlsx, kept 1 match");
+                    Assert(chain.GetProperty("docs").GetProperty("cad").GetProperty("status").GetString() == "unavailable", "cad marked unavailable");
+                    Assert(chain.GetProperty("plc").GetProperty("matchCount").GetInt32() == 1, "tia trace-index matched");
+                    Assert(chain.GetProperty("hmi").GetProperty("adapter").GetString() == "wincc-classic", "wincc-classic adapter used");
+                    Assert(chain.GetProperty("hmi").GetProperty("matchCount").GetInt32() == 1, "wincc-classic matched FT-101 only");
+                    Assert(chain.GetProperty("brokenLinks").GetArrayLength() == 0, "unavailable cad does not create false broken link");
+                }
+
+                // --- Part 2: bench direct-exe vs shim-ps1 vs daemon + semantic JSON & target identity parity ---
+                var benchPipe = "start-cli-test-a6-bench-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                env.GetEnv = k => k == "START_CLI_PIPE_CAD" ? benchPipe : null;
+                Directory.CreateDirectory(Path.Combine(cadCliDir, "scripts"));
+                File.WriteAllText(Path.Combine(cadCliDir, "scripts", "cad.exe"), "MZ-MOCK", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(cadCliDir, "scripts", "cad.ps1"), "Write-Output '{\"ok\":true}'", Encoding.ASCII);
+
+                var exeOut = "{\"ok\":true,\"workerMajor\":19,\"portalPid\":4242,\"durationMs\":12,\"data\":{\"blocks\":5}}";
+                var ps1Out = "{\"ok\":true,\"workerMajor\":19,\"portalPid\":4242,\"durationMs\":99,\"data\":{\"blocks\":5}}";
+                var daemonOut = "{\"ok\":true,\"workerMajor\":19,\"portalPid\":4242,\"durationMs\":2,\"uptimeMs\":500,\"data\":{\"blocks\":5}}";
+
+                env.RunProcess = (exe, a, wd) =>
+                {
+                    if (exe.EndsWith("cad.exe", StringComparison.OrdinalIgnoreCase))
+                        return new ProcessResult { ExitCode = 0, StdOut = exeOut };
+                    return new ProcessResult { ExitCode = 0, StdOut = ps1Out };
+                };
+
+                using (var server = new CliDaemonServer(
+                    benchPipe,
+                    req => new CliDaemonResponse { Ok = true, ExitCode = 0, Stdout = daemonOut },
+                    idleTimeoutMs: 15000))
+                {
+                    server.Start();
+
+                    // 2a. Matching semantic JSON + target identity across all 3 transports (default --compare)
+                    var benchOk = await HubCommands.BenchAsync(env, new[] { "cad", "--runs", "2", "--args", "info" });
+                    Assert(benchOk.ExitCode == 0, "bench default exit 0");
+                    var benchOkJson = HubCommands.Serialize(benchOk.Payload);
+                    Assert(Encoding.UTF8.GetByteCount(benchOkJson) <= CliOutputGuard.AntigravityMaxBytes, "bench <= 9.5 KB");
+                    using (var doc = JsonDocument.Parse(benchOkJson))
+                    {
+                        var r = doc.RootElement;
+                        Assert(r.GetProperty("parityOk").GetBoolean(), "semantic + target identity parity ok despite different durationMs");
+                        Assert(r.GetProperty("parity").GetProperty("semanticJsonOk").GetBoolean(), "semanticJsonOk=true");
+                        Assert(r.GetProperty("parity").GetProperty("targetIdentityOk").GetBoolean(), "targetIdentityOk=true");
+                        var results = r.GetProperty("results");
+                        Assert(results.GetProperty("direct-exe").GetProperty("transportKind").GetString() == "direct-exe", "direct-exe tracked");
+                        Assert(results.GetProperty("shim-ps1").GetProperty("transportKind").GetString() == "shim-ps1", "shim-ps1 tracked");
+                        Assert(results.GetProperty("daemon").GetProperty("transportKind").GetString() == "daemon", "daemon tracked");
+                        Assert(results.GetProperty("direct-exe").TryGetProperty("durationMs", out _), "durationMs published per transport");
+                    }
+
+                    // 2b. Divergent target identity (workerMajor 20 vs 19) with exit code 0 -> parityOk=false!
+                    exeOut = "{\"ok\":true,\"workerMajor\":20,\"portalPid\":4242,\"data\":{\"blocks\":5}}";
+                    var benchIdMismatch = await HubCommands.BenchAsync(env, new[] { "cad", "--runs", "1", "--args", "info", "--compare", "direct-exe,daemon" });
+                    using (var doc = JsonDocument.Parse(HubCommands.Serialize(benchIdMismatch.Payload)))
+                    {
+                        var r = doc.RootElement;
+                        Assert(!r.GetProperty("parityOk").GetBoolean(), "divergent workerMajor must fail parityOk even with exitCode 0");
+                        Assert(!r.GetProperty("parity").GetProperty("targetIdentityOk").GetBoolean(), "targetIdentityOk=false");
+                    }
+
+                    // 2c. Divergent semantic JSON (blocks 6 vs 5) with identical workerMajor + exit code 0 -> parityOk=false!
+                    exeOut = "{\"ok\":true,\"workerMajor\":19,\"portalPid\":4242,\"data\":{\"blocks\":6}}";
+                    var benchSemMismatch = await HubCommands.BenchAsync(env, new[] { "cad", "--runs", "1", "--args", "info", "--compare", "direct-exe,daemon" });
+                    using (var doc = JsonDocument.Parse(HubCommands.Serialize(benchSemMismatch.Payload)))
+                    {
+                        var r = doc.RootElement;
+                        Assert(!r.GetProperty("parityOk").GetBoolean(), "divergent semantic JSON must fail parityOk even with exitCode 0");
+                        Assert(!r.GetProperty("parity").GetProperty("semanticJsonOk").GetBoolean(), "semanticJsonOk=false");
+                    }
+                }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static Task TestProjCmdExitCodePropagationAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                env.RunProcess = HubEnvironment.DefaultRunProcess;
+                var projDir = Path.Combine(env.InstallRoot, "proj-cli");
+                Directory.CreateDirectory(projDir);
+                var projCmd = Path.Combine(projDir, "proj.cmd");
+                File.WriteAllText(projCmd,
+                    "@echo off\r\n" +
+                    "if \"%1\"==\"ok\" (\r\n" +
+                    "  echo {\"ok\":true,\"data\":{\"passed\":true}}\r\n" +
+                    "  exit /b 0\r\n" +
+                    ")\r\n" +
+                    "if \"%1\"==\"strict-fail\" (\r\n" +
+                    "  echo {\"ok\":true,\"data\":{\"passed\":false}}\r\n" +
+                    "  exit /b 1\r\n" +
+                    ")\r\n" +
+                    "exit /b 2\r\n",
+                    Encoding.ASCII);
+
+                var res0 = HubCommands.Proj(env, new[] { "ok" });
+                Assert(res0.ExitCode == 0, "proj.cmd exit 0 preserved, got " + res0.ExitCode);
+
+                var res1 = HubCommands.Proj(env, new[] { "strict-fail" });
+                Assert(res1.ExitCode == 1, "proj.cmd exit 1 with stdout preserved, got " + res1.ExitCode);
+                Assert(res1.RawOutput != null && res1.RawOutput.Contains("\"passed\":false"), "stdout preserved on exit 1");
+
+                var res2 = HubCommands.Proj(env, new[] { "err" });
+                Assert(res2.ExitCode == 2, "proj.cmd exit 2 without stdout preserved, got " + res2.ExitCode);
+            }
+            finally { Cleanup(root); }
+            return Task.CompletedTask;
         }
     }
 }

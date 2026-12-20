@@ -1752,13 +1752,14 @@ namespace Start.Cli
         // ------------------------------------------------------------------
         public static Task<CommandOutput> BenchAsync(HubEnvironment env, string[] args)
         {
+            var benchSw = Stopwatch.StartNew();
             var targetArg = FirstPositional(args);
             var product = Catalog.FindProduct(targetArg);
             if (product == null)
             {
                 return Task.FromResult(Error(2, "bench",
                     "Specify a valid CLI: cad, tia, revit, solid, codesys, elipse, or proj.",
-                    new[] { "codyte bench tia --runs 3 --args \"info\" --compare shim,daemon" }));
+                    new[] { "codyte bench tia --runs 3 --args \"info\" --compare direct-exe,shim-ps1,daemon" }));
             }
 
             var dryRun = HasFlag(args, "--dry-run");
@@ -1772,17 +1773,19 @@ namespace Start.Cli
                 ? SplitCommandArgs(rawArgsOpt)
                 : SplitCommandArgs(string.IsNullOrWhiteSpace(product.BootVerb) ? "env" : product.BootVerb);
 
-            var compareRaw = GetOption(args, "--compare") ?? "shim,daemon";
+            var compareRaw = GetOption(args, "--compare") ?? "direct-exe,shim-ps1,daemon";
             var transports = compareRaw
                 .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(t => t.Trim().ToLowerInvariant())
-                .Where(t => t == "shim" || t == "daemon")
-                .Distinct()
+                .Select(NormalizeBenchTransport)
+                .Where(t => t != null)
+                .Distinct(StringComparer.Ordinal)
                 .ToArray();
             if (transports.Length == 0)
-                transports = new[] { "shim", "daemon" };
+                transports = new[] { "direct-exe", "shim-ps1", "daemon" };
 
-            var launch = McpServer.ResolveCliLaunch(env, product);
+            var directLaunch = McpServer.ResolveDirectExeLaunch(env, product);
+            var ps1Launch = McpServer.ResolvePs1ShimLaunch(env, product);
+            var autoLaunch = McpServer.ResolveCliLaunch(env, product);
             var pipeName = CliDaemon.ResolvePipeName(product.Command, env.GetEnv);
 
             if (dryRun)
@@ -1799,7 +1802,9 @@ namespace Start.Cli
                         runs,
                         args = cliArgs,
                         compare = transports,
-                        shimTarget = launch?.FileName,
+                        directExeTarget = directLaunch?.FileName,
+                        shimPs1Target = ps1Launch != null ? string.Join(" ", new[] { ps1Launch.FileName }.Concat(ps1Launch.PrefixArgs)) : null,
+                        shimTarget = autoLaunch?.FileName,
                         daemonPipe = pipeName,
                         daemonAvailable = CliDaemonClient.IsPipeAvailable(pipeName)
                     }
@@ -1807,35 +1812,68 @@ namespace Start.Cli
             }
 
             var report = new Dictionary<string, object>(StringComparer.Ordinal);
+            double? directMedian = null;
+            double? ps1Median = null;
             double? shimMedian = null;
             double? daemonMedian = null;
             var exitCodesSeen = new HashSet<int>();
+            var semanticHashesSeen = new HashSet<string>(StringComparer.Ordinal);
+            var semanticModesSeen = new HashSet<string>(StringComparer.Ordinal);
+            var targetIdentitiesSeen = new HashSet<string>(StringComparer.Ordinal);
+            var transportIdentities = new Dictionary<string, object>(StringComparer.Ordinal);
 
             foreach (var transport in transports)
             {
-                if (transport == "shim")
+                if (transport == "direct-exe" || transport == "shim-ps1" || transport == "shim")
                 {
-                    if (launch == null)
+                    var spec = transport == "direct-exe"
+                        ? directLaunch
+                        : (transport == "shim-ps1" ? ps1Launch : autoLaunch);
+                    var kind = ResolveTransportKind(transport, spec);
+                    if (spec == null)
                     {
-                        report["shim"] = new { available = false, reason = product.Name + " is not installed." };
+                        report[transport] = new
+                        {
+                            available = false,
+                            transportKind = kind,
+                            reason = transport == "direct-exe"
+                                ? "No direct native .exe found for " + product.Name + "."
+                                : (transport == "shim-ps1"
+                                    ? "No PowerShell .ps1 shim found for " + product.Name + "."
+                                    : product.Name + " is not installed.")
+                        };
                         continue;
                     }
 
+                    var tSw = Stopwatch.StartNew();
                     var samples = new List<object>();
                     var totals = new List<double>();
                     var succeeded = 0;
                     var failed = 0;
-                    var fullArgs = launch.PrefixArgs.Concat(cliArgs).ToArray();
+                    var fullArgs = spec.PrefixArgs.Concat(cliArgs).ToArray();
+                    string transportIdSig = null;
+                    Dictionary<string, string> lastTargetId = null;
 
                     for (var i = 1; i <= runs; i++)
                     {
                         var sw = Stopwatch.StartNew();
-                        var pr = env.RunProcess(launch.FileName, fullArgs, Environment.CurrentDirectory);
+                        var pr = env.RunProcess(spec.FileName, fullArgs, Environment.CurrentDirectory);
                         sw.Stop();
                         var totalMs = Math.Round(sw.Elapsed.TotalMilliseconds, 2);
                         totals.Add(totalMs);
                         if (pr.ExitCode == 0) succeeded++; else failed++;
                         exitCodesSeen.Add(pr.ExitCode);
+
+                        var parityInfo = InspectBenchOutputParity(pr.StdOut);
+                        semanticModesSeen.Add(parityInfo.IsJson ? "json" : "text");
+                        semanticHashesSeen.Add(parityInfo.SemanticHash);
+                        if (!string.IsNullOrEmpty(parityInfo.TargetIdentitySignature))
+                        {
+                            targetIdentitiesSeen.Add(parityInfo.TargetIdentitySignature);
+                            transportIdSig = parityInfo.TargetIdentitySignature;
+                            lastTargetId = parityInfo.TargetIdentity;
+                        }
+
                         samples.Add(new
                         {
                             run = i,
@@ -1843,22 +1881,36 @@ namespace Start.Cli
                             exitCode = pr.ExitCode,
                             connectMs = 0.0,
                             execMs = totalMs,
-                            totalMs
+                            durationMs = totalMs,
+                            totalMs,
+                            semanticHash = parityInfo.SemanticHash,
+                            targetIdentity = parityInfo.TargetIdentity
                         });
                     }
+                    tSw.Stop();
 
                     var stats = ComputeStats(totals);
-                    shimMedian = stats.Median;
-                    report["shim"] = new
+                    if (transport == "direct-exe") directMedian = stats.Median;
+                    else if (transport == "shim-ps1") ps1Median = stats.Median;
+                    else shimMedian = stats.Median;
+
+                    if (lastTargetId != null)
+                        transportIdentities[transport] = lastTargetId;
+
+                    report[transport] = new
                     {
                         available = true,
+                        transportKind = kind,
+                        executable = spec.FileName,
                         runs,
                         succeeded,
                         failed,
+                        durationMs = Math.Round(tSw.Elapsed.TotalMilliseconds, 2),
                         minMs = stats.Min,
                         medianMs = stats.Median,
                         maxMs = stats.Max,
                         meanMs = stats.Mean,
+                        targetIdentitySignature = transportIdSig,
                         samples
                     };
                 }
@@ -1866,16 +1918,19 @@ namespace Start.Cli
                 {
                     if (!CliDaemonClient.IsPipeAvailable(pipeName))
                     {
-                        report["daemon"] = new { available = false, pipe = pipeName, reason = "Daemon pipe not running." };
+                        report["daemon"] = new { available = false, transportKind = "daemon", pipe = pipeName, reason = "Daemon pipe not running." };
                         continue;
                     }
 
+                    var tSw = Stopwatch.StartNew();
                     var samples = new List<object>();
                     var totals = new List<double>();
                     var succeeded = 0;
                     var failed = 0;
                     int? daemonPid = null;
                     var hostEnv = CliDaemon.CaptureHostEnv(product.Command, env.GetEnv);
+                    string transportIdSig = null;
+                    Dictionary<string, string> lastTargetId = null;
 
                     for (var i = 1; i <= runs; i++)
                     {
@@ -1899,6 +1954,17 @@ namespace Start.Cli
                         totals.Add(totalMs);
                         if (ok) succeeded++; else failed++;
                         exitCodesSeen.Add(exitCode);
+
+                        var parityInfo = InspectBenchOutputParity(sr.Response?.Stdout);
+                        semanticModesSeen.Add(parityInfo.IsJson ? "json" : "text");
+                        semanticHashesSeen.Add(parityInfo.SemanticHash);
+                        if (!string.IsNullOrEmpty(parityInfo.TargetIdentitySignature))
+                        {
+                            targetIdentitiesSeen.Add(parityInfo.TargetIdentitySignature);
+                            transportIdSig = parityInfo.TargetIdentitySignature;
+                            lastTargetId = parityInfo.TargetIdentity;
+                        }
+
                         samples.Add(new
                         {
                             run = i,
@@ -1907,32 +1973,57 @@ namespace Start.Cli
                             connectMs = (double)sr.ConnectMs,
                             queueMs = sr.QueueMs >= 0 ? (double?)sr.QueueMs : null,
                             execMs = (double)sr.ExecMs,
-                            totalMs
+                            durationMs = totalMs,
+                            totalMs,
+                            semanticHash = parityInfo.SemanticHash,
+                            targetIdentity = parityInfo.TargetIdentity
                         });
                     }
+                    tSw.Stop();
 
                     var stats = ComputeStats(totals);
                     daemonMedian = stats.Median;
+                    if (lastTargetId != null)
+                        transportIdentities["daemon"] = lastTargetId;
+
                     report["daemon"] = new
                     {
                         available = true,
+                        transportKind = "daemon",
                         pipe = pipeName,
                         daemonPid,
                         runs,
                         succeeded,
                         failed,
+                        durationMs = Math.Round(tSw.Elapsed.TotalMilliseconds, 2),
                         minMs = stats.Min,
                         medianMs = stats.Median,
                         maxMs = stats.Max,
                         meanMs = stats.Mean,
+                        targetIdentitySignature = transportIdSig,
                         samples
                     };
                 }
             }
+            benchSw.Stop();
 
-            double? speedup = (shimMedian.HasValue && daemonMedian.HasValue && daemonMedian.Value > 0)
-                ? (double?)Math.Round(shimMedian.Value / daemonMedian.Value, 2)
+            var baselineMedian = ps1Median ?? shimMedian ?? directMedian;
+            double? speedup = (baselineMedian.HasValue && daemonMedian.HasValue && daemonMedian.Value > 0)
+                ? (double?)Math.Round(baselineMedian.Value / daemonMedian.Value, 2)
                 : null;
+            double? speedupVsDirect = (directMedian.HasValue && daemonMedian.HasValue && daemonMedian.Value > 0)
+                ? (double?)Math.Round(directMedian.Value / daemonMedian.Value, 2)
+                : null;
+
+            var exitCodeOk = exitCodesSeen.Count <= 1;
+            var semanticJsonOk = semanticModesSeen.Count <= 1 && semanticHashesSeen.Count <= 1;
+            var targetIdentityOk = targetIdentitiesSeen.Count <= 1;
+            var parityOk = exitCodeOk && semanticJsonOk && targetIdentityOk;
+
+            var mismatchReasons = new List<string>();
+            if (!exitCodeOk) mismatchReasons.Add("exitCode differs across samples (" + string.Join(",", exitCodesSeen) + ")");
+            if (!semanticJsonOk) mismatchReasons.Add("semantic JSON payload differs across transports/samples");
+            if (!targetIdentityOk) mismatchReasons.Add("target identity differs across transports (" + string.Join(" vs ", targetIdentitiesSeen) + ")");
 
             return Task.FromResult(new CommandOutput
             {
@@ -1946,11 +2037,182 @@ namespace Start.Cli
                     runs,
                     args = cliArgs,
                     compare = transports,
+                    durationMs = Math.Round(benchSw.Elapsed.TotalMilliseconds, 2),
                     speedup,
-                    parityOk = exitCodesSeen.Count <= 1,
+                    speedupVsDirect,
+                    parityOk,
+                    parity = new
+                    {
+                        ok = parityOk,
+                        exitCodeOk,
+                        semanticJsonOk,
+                        targetIdentityOk,
+                        targetIdentities = transportIdentities,
+                        mismatchReason = mismatchReasons.Count > 0 ? string.Join("; ", mismatchReasons) : null
+                    },
                     results = report
                 }
             });
+        }
+
+        private static string NormalizeBenchTransport(string raw)
+        {
+            var t = (raw ?? string.Empty).Trim().ToLowerInvariant();
+            switch (t)
+            {
+                case "direct-exe":
+                case "direct":
+                case "exe":
+                    return "direct-exe";
+                case "shim-ps1":
+                case "ps1":
+                    return "shim-ps1";
+                case "shim":
+                    return "shim";
+                case "daemon":
+                    return "daemon";
+                default:
+                    return null;
+            }
+        }
+
+        private static string ResolveTransportKind(string requestedKey, McpServer.CliLaunchSpec spec)
+        {
+            if (requestedKey == "direct-exe") return "direct-exe";
+            if (requestedKey == "shim-ps1") return "shim-ps1";
+            if (spec == null) return requestedKey;
+            if (spec.IsDirectExe) return "direct-exe";
+            if (string.Equals(spec.FileName, "pwsh", StringComparison.OrdinalIgnoreCase)) return "shim-ps1";
+            if (string.Equals(spec.FileName, "cmd.exe", StringComparison.OrdinalIgnoreCase)) return "shim-cmd";
+            return "process";
+        }
+
+        private sealed class BenchParityDigest
+        {
+            public bool IsJson { get; set; }
+            public string SemanticHash { get; set; }
+            public Dictionary<string, string> TargetIdentity { get; set; }
+            public string TargetIdentitySignature { get; set; }
+        }
+
+        private static readonly HashSet<string> BenchVolatileJsonKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "durationMs", "elapsedMs", "uptimeMs", "idleRemainingMs", "requestsServed",
+            "requestId", "timestamp", "generatedAt", "connectMs", "queueMs", "execMs",
+            "totalMs", "warm", "transport", "daemonPid", "cliPid", "pid", "from"
+        };
+
+        private static readonly string[] BenchTargetIdentityKeys = new[]
+        {
+            "workerMajor", "portalPid", "project", "projectPath", "document",
+            "drawing", "domain", "version", "session", "target", "pipe"
+        };
+
+        private static BenchParityDigest InspectBenchOutputParity(string stdout)
+        {
+            var trimmed = (stdout ?? string.Empty).Trim();
+            var identity = new Dictionary<string, string>(StringComparer.Ordinal);
+            if ((trimmed.StartsWith("{") && trimmed.EndsWith("}")) || (trimmed.StartsWith("[") && trimmed.EndsWith("]")))
+            {
+                try
+                {
+                    using (var doc = JsonDocument.Parse(trimmed))
+                    {
+                        ExtractBenchTargetIdentity(doc.RootElement, identity);
+                        var sb = new StringBuilder(256);
+                        WriteCanonicalJsonForParity(doc.RootElement, sb);
+                        var hash = ComputeSha256Hex(Encoding.UTF8.GetBytes(sb.ToString())).Substring(0, 12);
+                        var sig = identity.Count == 0
+                            ? string.Empty
+                            : string.Join("|", identity.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value));
+                        return new BenchParityDigest
+                        {
+                            IsJson = true,
+                            SemanticHash = hash,
+                            TargetIdentity = identity,
+                            TargetIdentitySignature = sig
+                        };
+                    }
+                }
+                catch { }
+            }
+
+            return new BenchParityDigest
+            {
+                IsJson = false,
+                SemanticHash = ComputeSha256Hex(Encoding.UTF8.GetBytes(trimmed)).Substring(0, 12),
+                TargetIdentity = identity,
+                TargetIdentitySignature = string.Empty
+            };
+        }
+
+        private static void ExtractBenchTargetIdentity(JsonElement elem, Dictionary<string, string> identity)
+        {
+            if (elem.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in elem.EnumerateObject())
+                {
+                    foreach (var key in BenchTargetIdentityKeys)
+                    {
+                        if (string.Equals(prop.Name, key, StringComparison.OrdinalIgnoreCase) &&
+                            prop.Value.ValueKind != JsonValueKind.Null &&
+                            prop.Value.ValueKind != JsonValueKind.Undefined)
+                        {
+                            var valStr = prop.Value.ValueKind == JsonValueKind.String
+                                ? prop.Value.GetString()
+                                : prop.Value.GetRawText();
+                            if (!string.IsNullOrWhiteSpace(valStr) && !identity.ContainsKey(key))
+                                identity[key] = valStr.Trim();
+                        }
+                    }
+
+                    if (prop.Value.ValueKind == JsonValueKind.Object || prop.Value.ValueKind == JsonValueKind.Array)
+                        ExtractBenchTargetIdentity(prop.Value, identity);
+                }
+            }
+            else if (elem.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in elem.EnumerateArray())
+                    ExtractBenchTargetIdentity(item, identity);
+            }
+        }
+
+        private static void WriteCanonicalJsonForParity(JsonElement elem, StringBuilder sb)
+        {
+            switch (elem.ValueKind)
+            {
+                case JsonValueKind.Object:
+                    sb.Append('{');
+                    var props = elem.EnumerateObject()
+                        .Where(p => !BenchVolatileJsonKeys.Contains(p.Name))
+                        .OrderBy(p => p.Name, StringComparer.Ordinal)
+                        .ToArray();
+                    for (var i = 0; i < props.Length; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        sb.Append(JsonSerializer.Serialize(props[i].Name));
+                        sb.Append(':');
+                        WriteCanonicalJsonForParity(props[i].Value, sb);
+                    }
+                    sb.Append('}');
+                    break;
+
+                case JsonValueKind.Array:
+                    sb.Append('[');
+                    var idx = 0;
+                    foreach (var item in elem.EnumerateArray())
+                    {
+                        if (idx > 0) sb.Append(',');
+                        WriteCanonicalJsonForParity(item, sb);
+                        idx++;
+                    }
+                    sb.Append(']');
+                    break;
+
+                default:
+                    sb.Append(elem.GetRawText());
+                    break;
+            }
         }
 
         private static (double Min, double Median, double Max, double Mean) ComputeStats(List<double> values)
@@ -2299,12 +2561,23 @@ namespace Start.Cli
         {
             public string Discipline { get; set; }
             public string Cli { get; set; }
+            public string Adapter { get; set; }
+            public string Verb { get; set; }
+            public string[] PlannedArgs { get; set; } = Array.Empty<string>();
             public bool Available { get; set; }
-            public string Status { get; set; } // "ok" | "not-installed" | "offline"
+            public string Status { get; set; } // "ok" | "not-installed" | "unavailable" | "offline" | "blocked"
+            public string ErrorCode { get; set; }
             public int MatchCount { get; set; }
             public List<string> Matches { get; set; } = new List<string>();
             public List<string> Unresolved { get; set; } = new List<string>();
             public string Error { get; set; }
+        }
+
+        private sealed class TraceCapabilitySet
+        {
+            public bool Probed { get; set; }
+            public HashSet<string> Verbs { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public string Source { get; set; }
         }
 
         public static CommandOutput Trace(HubEnvironment env, string[] args)
@@ -2325,24 +2598,26 @@ namespace Start.Cli
 
             var profileLoad = ProjectProfile.LoadFromDir(workDir);
             var profile = (profileLoad.Found && string.IsNullOrEmpty(profileLoad.ParseError)) ? profileLoad.Profile : null;
+            var appliedProfile = ProjectProfile.BuildAppliedProfileSummary(profileLoad);
             var workerMajor = profile?.WorkerMajor ?? McpServer.ResolveWorkerMajor(env, "tia");
+            var approvedSources = (profile?.ApprovedSources ?? Array.Empty<string>())
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(s => s.Trim())
+                .ToArray();
 
+            var searchRoots = CollectTraceRoots(workDir, profileLoad.Path, profile?.DocRoots);
             string resolvedDb = dbOpt;
             if (string.IsNullOrWhiteSpace(resolvedDb))
             {
-                var candidateDbs = new List<string> { Path.Combine(workDir, "proj.db") };
-                if (profile?.DocRoots != null && profileLoad.Path != null)
-                {
-                    var profileBase = Path.GetDirectoryName(profileLoad.Path) ?? workDir;
-                    foreach (var dr in profile.DocRoots)
-                    {
-                        if (string.IsNullOrWhiteSpace(dr)) continue;
-                        var drFull = Path.IsPathRooted(dr) ? dr : Path.GetFullPath(Path.Combine(profileBase, dr));
-                        candidateDbs.Add(Path.Combine(drFull, "proj.db"));
-                    }
-                }
-                resolvedDb = candidateDbs.FirstOrDefault(File.Exists);
+                resolvedDb = searchRoots
+                    .Select(r => Path.Combine(r, "proj.db"))
+                    .FirstOrDefault(File.Exists);
             }
+
+            var tiaIndexFile = FindFirstMatchingFile(searchRoots, new[] { "tia-index.json", "project-index.json", "matrix-index.json" });
+            var cadDrawingFile = FindFirstExtensionFile(searchRoots, new[] { ".dwg", ".dxf" });
+            var elipseDomFile = FindFirstExtensionFile(searchRoots, new[] { ".dom", ".prj" });
+            var winccXmlDir = FindWinccXmlDir(searchRoots);
 
             var projSpec = Catalog.FindProduct("proj");
             var tiaSpec = Catalog.FindProduct("tia");
@@ -2354,15 +2629,146 @@ namespace Start.Cli
             var cadLaunch = McpServer.ResolveCliLaunch(env, cadSpec);
             var elipseLaunch = McpServer.ResolveCliLaunch(env, elipseSpec);
 
-            var projArgs = string.IsNullOrWhiteSpace(resolvedDb)
-                ? new[] { "tag", tag }
-                : new[] { "tag", tag, "--db", resolvedDb };
-            var tiaArgs = new[] { "search", tag };
-            var cadArgs = new[] { "search", tag };
-            var elipseArgs = new[] { "search", tag };
+            var projAllowed = ProjectProfile.IsCliAllowed(profile, "proj", out var projBlockReason);
+            var cadAllowed = ProjectProfile.IsCliAllowed(profile, "cad", out var cadBlockReason);
+            var tiaAllowed = ProjectProfile.IsCliAllowed(profile, "tia", out var tiaBlockReason);
+            var elipseAllowed = ProjectProfile.IsCliAllowed(profile, "elipse", out var elipseBlockReason);
+
+            var projCaps = DetectTraceCapabilities(env, "proj", projLaunch, !dryRun && projAllowed);
+            var cadCaps = DetectTraceCapabilities(env, "cad", cadLaunch, false);
+            var tiaCaps = DetectTraceCapabilities(env, "tia", tiaLaunch, !dryRun && tiaAllowed);
+            var elipseCaps = DetectTraceCapabilities(env, "elipse", elipseLaunch, false);
+
+            var effectiveTarget = new
+            {
+                tag,
+                workDir,
+                db = resolvedDb,
+                workerMajor,
+                portalPid = profile?.PortalPid,
+                approvedSources,
+                cadDrawing = cadDrawingFile,
+                elipseDomain = elipseDomFile,
+                winccXmlDir
+            };
+
+            // 1. Plan docs (proj)
+            var projArgList = new List<string>();
+            var projVerb = (!projCaps.Probed || projCaps.Verbs.Contains("tag"))
+                ? "tag"
+                : (projCaps.Verbs.Contains("search") ? "search" : null);
+            string projUnavailableReason = null;
+            if (projVerb == null)
+            {
+                projUnavailableReason = "Proj capabilities lack 'tag' and 'search'.";
+            }
+            else
+            {
+                projArgList.Add(projVerb);
+                projArgList.Add(tag);
+                if (!string.IsNullOrWhiteSpace(resolvedDb))
+                {
+                    projArgList.Add("--db");
+                    projArgList.Add(resolvedDb);
+                }
+                if (approvedSources.Length > 0 && projVerb == "tag")
+                {
+                    projArgList.Add("--sources");
+                    projArgList.Add(string.Join(",", approvedSources));
+                }
+            }
+            var projArgs = projArgList.ToArray();
+
+            // 2. Plan CAD (cad) — never `cad search`
+            string[] cadArgs = Array.Empty<string>();
+            string cadVerb = null;
+            string cadUnavailableReason = null;
+            if (cadLaunch != null && cadAllowed)
+            {
+                if (string.IsNullOrWhiteSpace(cadDrawingFile))
+                {
+                    cadUnavailableReason = "No .dwg/.dxf drawing found in workDir/docRoots for index-query.";
+                }
+                else if (!cadCaps.Probed || cadCaps.Verbs.Contains("index-query"))
+                {
+                    cadVerb = "index-query";
+                    cadArgs = new[] { "index-query", "--file", cadDrawingFile, "--text", tag };
+                }
+                else
+                {
+                    cadUnavailableReason = "CAD capabilities lack 'index-query'.";
+                }
+            }
+
+            // 3. Plan PLC (tia) — capability-selected `trace-index`, NEVER `tia search`
+            string[] tiaArgs = Array.Empty<string>();
+            string tiaVerb = null;
+            string tiaUnavailableReason = null;
+            if (tiaLaunch != null && tiaAllowed)
+            {
+                if (!tiaCaps.Probed || tiaCaps.Verbs.Contains("trace-index"))
+                {
+                    tiaVerb = "trace-index";
+                    tiaArgs = string.IsNullOrWhiteSpace(tiaIndexFile)
+                        ? new[] { "trace-index", "--query", tag }
+                        : new[] { "trace-index", "--query", tag, "--index", tiaIndexFile };
+                }
+                else if (tiaCaps.Verbs.Contains("xref"))
+                {
+                    tiaVerb = "xref";
+                    tiaArgs = new[] { "xref", tag };
+                }
+                else
+                {
+                    tiaUnavailableReason = "TIA capabilities lack 'trace-index' and 'xref'.";
+                }
+            }
+
+            // 4. Plan HMI (WinCC Classic via `tia hmi-property-report` and/or Elipse via `elipse trace`)
+            var hasWinccClassic = tiaLaunch != null && tiaAllowed &&
+                (!string.IsNullOrWhiteSpace(winccXmlDir) || tiaCaps.Verbs.Contains("hmi-property-report"));
+            string[] winccArgs = Array.Empty<string>();
+            if (hasWinccClassic)
+            {
+                winccArgs = string.IsNullOrWhiteSpace(winccXmlDir)
+                    ? new[] { "hmi-property-report" }
+                    : new[] { "hmi-property-report", "--xml-dir", winccXmlDir };
+            }
+
+            string[] elipseArgs = Array.Empty<string>();
+            string elipseVerb = null;
+            string elipseUnavailableReason = null;
+            if (elipseLaunch != null && elipseAllowed)
+            {
+                if (string.IsNullOrWhiteSpace(elipseDomFile))
+                {
+                    elipseUnavailableReason = "No .dom/.prj domain file found in workDir/docRoots for Elipse trace.";
+                }
+                else if (!elipseCaps.Probed || elipseCaps.Verbs.Contains("trace"))
+                {
+                    elipseVerb = "trace";
+                    elipseArgs = new[] { "trace", elipseDomFile, tag };
+                }
+                else if (elipseCaps.Verbs.Contains("index-query"))
+                {
+                    elipseVerb = "index-query";
+                    elipseArgs = new[] { "index-query", elipseDomFile, tag };
+                }
+                else
+                {
+                    elipseUnavailableReason = "Elipse capabilities lack 'trace' and 'index-query'.";
+                }
+            }
 
             if (dryRun)
             {
+                var hmiPlanCli = hasWinccClassic ? "tia" : "elipse";
+                var hmiPlanAdapter = hasWinccClassic ? "wincc-classic" : "elipse";
+                var hmiPlanArgs = hasWinccClassic ? winccArgs : elipseArgs;
+                var hmiPlanInstalled = hasWinccClassic ? true : (elipseLaunch != null);
+                var hmiPlanAllowed = hasWinccClassic ? tiaAllowed : elipseAllowed;
+                var hmiPlanUnavailable = hasWinccClassic ? null : elipseUnavailableReason;
+
                 return new CommandOutput
                 {
                     ExitCode = 0,
@@ -2374,25 +2780,100 @@ namespace Start.Cli
                         tag,
                         workDir,
                         profilePath = profileLoad.Found ? profileLoad.Path : null,
+                        appliedProfile,
+                        effectiveTarget,
                         workerMajor,
                         db = resolvedDb,
                         docRoots = profile?.DocRoots ?? Array.Empty<string>(),
-                        approvedSources = profile?.ApprovedSources ?? Array.Empty<string>(),
+                        approvedSources,
                         plan = new object[]
                         {
-                            new { discipline = "docs", cli = "proj", installed = projLaunch != null, args = projArgs },
-                            new { discipline = "cad", cli = "cad", installed = cadLaunch != null, args = cadArgs },
-                            new { discipline = "plc", cli = "tia", installed = tiaLaunch != null, args = tiaArgs },
-                            new { discipline = "hmi", cli = "elipse", installed = elipseLaunch != null, args = elipseArgs }
+                            new
+                            {
+                                discipline = "docs",
+                                cli = "proj",
+                                adapter = "proj",
+                                installed = projLaunch != null,
+                                allowed = projAllowed,
+                                code = projAllowed ? null : "PROFILE_CLI_NOT_ALLOWED",
+                                available = projLaunch != null && projAllowed && projUnavailableReason == null,
+                                unavailableReason = projUnavailableReason,
+                                args = projArgs
+                            },
+                            new
+                            {
+                                discipline = "cad",
+                                cli = "cad",
+                                adapter = "cad",
+                                installed = cadLaunch != null,
+                                allowed = cadAllowed,
+                                code = cadAllowed ? null : "PROFILE_CLI_NOT_ALLOWED",
+                                available = cadLaunch != null && cadAllowed && cadUnavailableReason == null,
+                                unavailableReason = cadUnavailableReason,
+                                args = cadArgs
+                            },
+                            new
+                            {
+                                discipline = "plc",
+                                cli = "tia",
+                                adapter = "tia",
+                                installed = tiaLaunch != null,
+                                allowed = tiaAllowed,
+                                code = tiaAllowed ? null : "PROFILE_CLI_NOT_ALLOWED",
+                                available = tiaLaunch != null && tiaAllowed && tiaUnavailableReason == null,
+                                unavailableReason = tiaUnavailableReason,
+                                args = tiaArgs
+                            },
+                            new
+                            {
+                                discipline = "hmi",
+                                cli = hmiPlanCli,
+                                adapter = hmiPlanAdapter,
+                                installed = hmiPlanInstalled,
+                                allowed = hmiPlanAllowed,
+                                code = hmiPlanAllowed ? null : "PROFILE_CLI_NOT_ALLOWED",
+                                available = hmiPlanInstalled && hmiPlanAllowed && hmiPlanUnavailable == null,
+                                unavailableReason = hmiPlanUnavailable,
+                                args = hmiPlanArgs
+                            }
                         }
                     }
                 };
             }
 
-            var docsRes = RunTraceDiscipline(env, "docs", "proj", projLaunch, projArgs, workDir);
-            var cadRes = RunTraceDiscipline(env, "cad", "cad", cadLaunch, cadArgs, workDir);
-            var plcRes = RunTraceDiscipline(env, "plc", "tia", tiaLaunch, tiaArgs, workDir);
-            var hmiRes = RunTraceDiscipline(env, "hmi", "elipse", elipseLaunch, elipseArgs, workDir);
+            var approvedSourcesMode = approvedSources.Length == 0 ? "none" : "cli-flag";
+            var docsRes = ExecuteProjTrace(
+                env, projLaunch, projAllowed, projBlockReason, projVerb, projUnavailableReason,
+                projArgs, workDir, tag, resolvedDb, approvedSources, ref approvedSourcesMode);
+            var cadRes = ExecuteSimpleTraceDiscipline(
+                env, "cad", "cad", "cad", cadLaunch, cadAllowed, cadBlockReason, cadVerb, cadUnavailableReason, cadArgs, workDir, null);
+            var plcRes = ExecuteSimpleTraceDiscipline(
+                env, "plc", "tia", "tia", tiaLaunch, tiaAllowed, tiaBlockReason, tiaVerb, tiaUnavailableReason, tiaArgs, workDir, null);
+
+            DisciplineTraceResult hmiRes;
+            if (hasWinccClassic)
+            {
+                hmiRes = ExecuteSimpleTraceDiscipline(
+                    env, "hmi", "tia", "wincc-classic", tiaLaunch, tiaAllowed, tiaBlockReason,
+                    "hmi-property-report", null, winccArgs, workDir, tag);
+            }
+            else if (elipseLaunch != null)
+            {
+                hmiRes = ExecuteSimpleTraceDiscipline(
+                    env, "hmi", "elipse", "elipse", elipseLaunch, elipseAllowed, elipseBlockReason,
+                    elipseVerb, elipseUnavailableReason, elipseArgs, workDir, null);
+            }
+            else
+            {
+                hmiRes = new DisciplineTraceResult
+                {
+                    Discipline = "hmi",
+                    Cli = "elipse",
+                    Adapter = "elipse",
+                    Available = false,
+                    Status = "not-installed"
+                };
+            }
 
             var brokenLinks = new List<object>();
 
@@ -2414,15 +2895,15 @@ namespace Start.Cli
             if (plcReachable && hmiReachable)
             {
                 if (plcRes.MatchCount > 0 && hmiRes.MatchCount == 0)
-                    brokenLinks.Add(new { from = "plc", to = "hmi", tag, reason = "Tag found in PLC (tia) but missing in HMI (elipse)." });
+                    brokenLinks.Add(new { from = "plc", to = "hmi", tag, reason = "Tag found in PLC (tia) but missing in HMI (" + hmiRes.Adapter + ")." });
                 else if (hmiRes.MatchCount > 0 && plcRes.MatchCount == 0)
-                    brokenLinks.Add(new { from = "hmi", to = "plc", tag, reason = "Tag found in HMI (elipse) but missing in PLC (tia)." });
+                    brokenLinks.Add(new { from = "hmi", to = "plc", tag, reason = "Tag found in HMI (" + hmiRes.Adapter + ") but missing in PLC (tia)." });
             }
 
             if (docsReachable && hmiReachable && !plcReachable)
             {
                 if (totalDocsHits > 0 && hmiRes.MatchCount == 0)
-                    brokenLinks.Add(new { from = "docs", to = "hmi", tag, reason = "Tag found in docs but missing in HMI (elipse)." });
+                    brokenLinks.Add(new { from = "docs", to = "hmi", tag, reason = "Tag found in docs but missing in HMI (" + hmiRes.Adapter + ")." });
             }
 
             foreach (var d in new[] { docsRes, cadRes, plcRes, hmiRes })
@@ -2438,6 +2919,10 @@ namespace Start.Cli
                 .Where(d => d.Status != "ok")
                 .Select(d => d.Discipline + ":" + d.Status)
                 .ToArray();
+            var unavailableAdapters = allDisciplines
+                .Where(d => d.Status == "unavailable" || d.Status == "blocked" || d.Status == "offline")
+                .Select(d => new { discipline = d.Discipline, cli = d.Cli, adapter = d.Adapter, status = d.Status, reason = d.Error })
+                .ToArray();
 
             return new CommandOutput
             {
@@ -2448,14 +2933,20 @@ namespace Start.Cli
                     verb = "trace",
                     tag,
                     profilePath = profileLoad.Found ? profileLoad.Path : null,
-                    approvedSources = profile?.ApprovedSources ?? Array.Empty<string>(),
+                    appliedProfile,
+                    effectiveTarget,
+                    approvedSources,
+                    approvedSourcesMode,
                     chain = new
                     {
                         docs = new
                         {
                             status = docsRes.Status,
                             available = docsRes.Available,
-                            cli = "proj",
+                            cli = docsRes.Cli,
+                            adapter = docsRes.Adapter,
+                            verb = docsRes.Verb,
+                            code = docsRes.ErrorCode,
                             db = resolvedDb,
                             matchCount = docsRes.MatchCount,
                             matches = docsRes.Matches,
@@ -2464,6 +2955,10 @@ namespace Start.Cli
                             {
                                 status = cadRes.Status,
                                 available = cadRes.Available,
+                                cli = cadRes.Cli,
+                                adapter = cadRes.Adapter,
+                                verb = cadRes.Verb,
+                                code = cadRes.ErrorCode,
                                 matchCount = cadRes.MatchCount,
                                 matches = cadRes.Matches,
                                 error = cadRes.Error
@@ -2473,7 +2968,10 @@ namespace Start.Cli
                         {
                             status = plcRes.Status,
                             available = plcRes.Available,
-                            cli = "tia",
+                            cli = plcRes.Cli,
+                            adapter = plcRes.Adapter,
+                            verb = plcRes.Verb,
+                            code = plcRes.ErrorCode,
                             workerMajor,
                             matchCount = plcRes.MatchCount,
                             matches = plcRes.Matches,
@@ -2483,12 +2981,16 @@ namespace Start.Cli
                         {
                             status = hmiRes.Status,
                             available = hmiRes.Available,
-                            cli = "elipse",
+                            cli = hmiRes.Cli,
+                            adapter = hmiRes.Adapter,
+                            verb = hmiRes.Verb,
+                            code = hmiRes.ErrorCode,
                             matchCount = hmiRes.MatchCount,
                             matches = hmiRes.Matches,
                             error = hmiRes.Error
                         },
                         brokenLinks,
+                        unavailableAdapters,
                         coverage = new
                         {
                             disciplinesChecked = checkedCount,
@@ -2502,22 +3004,172 @@ namespace Start.Cli
             };
         }
 
-        private static DisciplineTraceResult RunTraceDiscipline(
+        private static DisciplineTraceResult ExecuteProjTrace(
+            HubEnvironment env,
+            McpServer.CliLaunchSpec launch,
+            bool allowed,
+            string blockReason,
+            string verb,
+            string unavailableReason,
+            string[] cliArgs,
+            string workDir,
+            string tag,
+            string resolvedDb,
+            string[] approvedSources,
+            ref string approvedSourcesMode)
+        {
+            if (!allowed)
+            {
+                return new DisciplineTraceResult
+                {
+                    Discipline = "docs",
+                    Cli = "proj",
+                    Adapter = "proj",
+                    Verb = verb,
+                    Available = launch != null,
+                    Status = "blocked",
+                    ErrorCode = "PROFILE_CLI_NOT_ALLOWED",
+                    Error = blockReason
+                };
+            }
+            if (launch == null)
+            {
+                return new DisciplineTraceResult
+                {
+                    Discipline = "docs",
+                    Cli = "proj",
+                    Adapter = "proj",
+                    Available = false,
+                    Status = "not-installed"
+                };
+            }
+            if (!string.IsNullOrWhiteSpace(unavailableReason) || cliArgs == null || cliArgs.Length == 0)
+            {
+                return new DisciplineTraceResult
+                {
+                    Discipline = "docs",
+                    Cli = "proj",
+                    Adapter = "proj",
+                    Verb = verb,
+                    Available = false,
+                    Status = "unavailable",
+                    Error = unavailableReason ?? "Proj trace adapter unavailable."
+                };
+            }
+
+            try
+            {
+                var fullArgs = launch.PrefixArgs.Concat(cliArgs).ToArray();
+                var pr = env.RunProcess(launch.FileName, fullArgs, workDir);
+
+                if (pr != null && pr.ExitCode != 0 && approvedSources != null && approvedSources.Length > 0 &&
+                    ((pr.StdErr ?? string.Empty).Contains("unrecognized arguments", StringComparison.OrdinalIgnoreCase) ||
+                     (pr.StdErr ?? string.Empty).Contains("--sources", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var fallbackList = new List<string> { verb ?? "tag", tag };
+                    if (!string.IsNullOrWhiteSpace(resolvedDb))
+                    {
+                        fallbackList.Add("--db");
+                        fallbackList.Add(resolvedDb);
+                    }
+                    pr = env.RunProcess(launch.FileName, launch.PrefixArgs.Concat(fallbackList).ToArray(), workDir);
+                    approvedSourcesMode = "hub-filtered";
+                }
+
+                if (pr == null || pr.ExitCode != 0)
+                {
+                    var errText = string.IsNullOrWhiteSpace(pr?.StdErr)
+                        ? (string.IsNullOrWhiteSpace(pr?.StdOut) ? "exit code " + (pr?.ExitCode ?? -1) : TruncateInline(pr.StdOut.Trim(), 160))
+                        : TruncateInline(pr.StdErr.Trim(), 160);
+                    return new DisciplineTraceResult
+                    {
+                        Discipline = "docs",
+                        Cli = "proj",
+                        Adapter = "proj",
+                        Verb = verb,
+                        Available = true,
+                        Status = "offline",
+                        Error = errText
+                    };
+                }
+
+                var result = new DisciplineTraceResult
+                {
+                    Discipline = "docs",
+                    Cli = "proj",
+                    Adapter = "proj",
+                    Verb = verb,
+                    Available = true,
+                    Status = "ok"
+                };
+                ParseTraceMatches(pr.StdOut, result, tagFilter: null, approvedSources: approvedSourcesMode == "hub-filtered" ? approvedSources : null);
+                return result;
+            }
+            catch (Exception ex)
+            {
+                return new DisciplineTraceResult
+                {
+                    Discipline = "docs",
+                    Cli = "proj",
+                    Adapter = "proj",
+                    Verb = verb,
+                    Available = true,
+                    Status = "offline",
+                    Error = TruncateInline(ex.Message, 160)
+                };
+            }
+        }
+
+        private static DisciplineTraceResult ExecuteSimpleTraceDiscipline(
             HubEnvironment env,
             string discipline,
             string cli,
+            string adapter,
             McpServer.CliLaunchSpec launch,
+            bool allowed,
+            string blockReason,
+            string verb,
+            string unavailableReason,
             string[] cliArgs,
-            string workDir)
+            string workDir,
+            string tagFilter)
         {
+            if (!allowed)
+            {
+                return new DisciplineTraceResult
+                {
+                    Discipline = discipline,
+                    Cli = cli,
+                    Adapter = adapter,
+                    Verb = verb,
+                    Available = launch != null,
+                    Status = "blocked",
+                    ErrorCode = "PROFILE_CLI_NOT_ALLOWED",
+                    Error = blockReason
+                };
+            }
             if (launch == null)
             {
                 return new DisciplineTraceResult
                 {
                     Discipline = discipline,
                     Cli = cli,
+                    Adapter = adapter,
                     Available = false,
                     Status = "not-installed"
+                };
+            }
+            if (!string.IsNullOrWhiteSpace(unavailableReason) || cliArgs == null || cliArgs.Length == 0)
+            {
+                return new DisciplineTraceResult
+                {
+                    Discipline = discipline,
+                    Cli = cli,
+                    Adapter = adapter,
+                    Verb = verb,
+                    Available = false,
+                    Status = "unavailable",
+                    Error = unavailableReason ?? "Adapter unavailable."
                 };
             }
 
@@ -2534,6 +3186,8 @@ namespace Start.Cli
                     {
                         Discipline = discipline,
                         Cli = cli,
+                        Adapter = adapter,
+                        Verb = verb,
                         Available = true,
                         Status = "offline",
                         Error = errText
@@ -2544,11 +3198,13 @@ namespace Start.Cli
                 {
                     Discipline = discipline,
                     Cli = cli,
+                    Adapter = adapter,
+                    Verb = verb,
                     Available = true,
                     Status = "ok"
                 };
 
-                ParseTraceMatches(pr.StdOut, result);
+                ParseTraceMatches(pr.StdOut, result, tagFilter: tagFilter, approvedSources: null);
                 return result;
             }
             catch (Exception ex)
@@ -2557,6 +3213,8 @@ namespace Start.Cli
                 {
                     Discipline = discipline,
                     Cli = cli,
+                    Adapter = adapter,
+                    Verb = verb,
                     Available = true,
                     Status = "offline",
                     Error = TruncateInline(ex.Message, 160)
@@ -2564,7 +3222,202 @@ namespace Start.Cli
             }
         }
 
-        private static void ParseTraceMatches(string stdout, DisciplineTraceResult result)
+        private static TraceCapabilitySet DetectTraceCapabilities(
+            HubEnvironment env,
+            string cli,
+            McpServer.CliLaunchSpec launch,
+            bool allowProcessProbe)
+        {
+            var caps = new TraceCapabilitySet();
+            if (launch == null) return caps;
+
+            // 1. Static disk inspection (zero process spawn, safe in --dry-run).
+            if (!string.IsNullOrWhiteSpace(launch.InstallDir))
+            {
+                var verbsMd = Path.Combine(launch.InstallDir, "docs", "VERBS.md");
+                if (File.Exists(verbsMd))
+                {
+                    try
+                    {
+                        var text = File.ReadAllText(verbsMd, Encoding.UTF8);
+                        foreach (Match m in Regex.Matches(text, @"(?m)^(?:#+\s*|- )`([a-z0-9\-]+)\b"))
+                            caps.Verbs.Add(m.Groups[1].Value);
+                        if (caps.Verbs.Count > 0)
+                        {
+                            caps.Probed = true;
+                            caps.Source = "docs/VERBS.md";
+                            return caps;
+                        }
+                    }
+                    catch { }
+                }
+
+                var skillMd = Path.Combine(launch.InstallDir, "SKILL.md");
+                if (File.Exists(skillMd))
+                {
+                    try
+                    {
+                        var text = File.ReadAllText(skillMd, Encoding.UTF8);
+                        foreach (var known in new[] { "trace-index", "hmi-property-report", "xref", "index-query", "tag", "search", "trace", "where" })
+                        {
+                            if (text.Contains(known, StringComparison.OrdinalIgnoreCase))
+                                caps.Verbs.Add(known);
+                        }
+                        if (caps.Verbs.Count > 0)
+                        {
+                            caps.Probed = true;
+                            caps.Source = "SKILL.md";
+                            return caps;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (!allowProcessProbe)
+                return caps;
+
+            // 2. Live capability probe (`capabilities` for tia/elipse, `help --json` for proj/cad).
+            try
+            {
+                var probeArgs = (cli == "tia" || cli == "elipse")
+                    ? new[] { "capabilities", "--json" }
+                    : new[] { "help", "--json" };
+                var pr = env.RunProcess(launch.FileName, launch.PrefixArgs.Concat(probeArgs).ToArray(), Directory.GetCurrentDirectory());
+                if (pr != null && pr.ExitCode == 0 && !string.IsNullOrWhiteSpace(pr.StdOut))
+                {
+                    var trimmed = pr.StdOut.Trim();
+                    if (trimmed.StartsWith("{"))
+                    {
+                        using (var doc = JsonDocument.Parse(trimmed))
+                        {
+                            var root = doc.RootElement;
+                            if (root.TryGetProperty("verbs", out var verbsProp) && verbsProp.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var item in verbsProp.EnumerateArray())
+                                {
+                                    if (item.ValueKind == JsonValueKind.String)
+                                    {
+                                        var v = item.GetString();
+                                        if (!string.IsNullOrWhiteSpace(v)) caps.Verbs.Add(v.Trim());
+                                    }
+                                    else if (item.ValueKind == JsonValueKind.Object)
+                                    {
+                                        foreach (var k in new[] { "verb", "name", "id" })
+                                        {
+                                            if (item.TryGetProperty(k, out var vp) && vp.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(vp.GetString()))
+                                            {
+                                                caps.Verbs.Add(vp.GetString().Trim());
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (root.TryGetProperty("ring0Verbs", out var r0Prop) && r0Prop.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var item in r0Prop.EnumerateArray())
+                                {
+                                    if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                                        caps.Verbs.Add(item.GetString().Trim());
+                                }
+                            }
+                            if (caps.Verbs.Count > 0)
+                            {
+                                caps.Probed = true;
+                                caps.Source = string.Join(" ", probeArgs);
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return caps;
+        }
+
+        private static List<string> CollectTraceRoots(string workDir, string profilePath, string[] docRoots)
+        {
+            var roots = new List<string>();
+            void AddRoot(string d)
+            {
+                if (string.IsNullOrWhiteSpace(d)) return;
+                try
+                {
+                    var full = Path.GetFullPath(d);
+                    if (Directory.Exists(full) && !roots.Any(x => string.Equals(x, full, StringComparison.OrdinalIgnoreCase)))
+                        roots.Add(full);
+                }
+                catch { }
+            }
+
+            AddRoot(workDir);
+            if (docRoots != null && !string.IsNullOrWhiteSpace(profilePath))
+            {
+                var profileBase = Path.GetDirectoryName(profilePath) ?? workDir;
+                foreach (var dr in docRoots)
+                {
+                    if (string.IsNullOrWhiteSpace(dr)) continue;
+                    var resolved = Path.IsPathRooted(dr) ? dr : Path.Combine(profileBase, dr);
+                    AddRoot(resolved);
+                }
+            }
+            return roots;
+        }
+
+        private static string FindFirstMatchingFile(IEnumerable<string> roots, string[] fileNames)
+        {
+            foreach (var r in roots)
+            {
+                foreach (var name in fileNames)
+                {
+                    var candidate = Path.Combine(r, name);
+                    if (File.Exists(candidate)) return candidate;
+                }
+            }
+            return null;
+        }
+
+        private static string FindFirstExtensionFile(IEnumerable<string> roots, string[] extensions)
+        {
+            foreach (var r in roots)
+            {
+                try
+                {
+                    foreach (var file in Directory.EnumerateFiles(r, "*.*", SearchOption.TopDirectoryOnly))
+                    {
+                        var ext = Path.GetExtension(file);
+                        if (extensions.Any(e => string.Equals(e, ext, StringComparison.OrdinalIgnoreCase)))
+                            return file;
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private static string FindWinccXmlDir(IEnumerable<string> roots)
+        {
+            foreach (var r in roots)
+            {
+                foreach (var subName in new[] { "screens", "hmi", "wincc", "xml" })
+                {
+                    var sub = Path.Combine(r, subName);
+                    if (Directory.Exists(sub))
+                    {
+                        try
+                        {
+                            if (Directory.EnumerateFiles(sub, "*.xml", SearchOption.TopDirectoryOnly).Any())
+                                return sub;
+                        }
+                        catch { }
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static void ParseTraceMatches(string stdout, DisciplineTraceResult result, string tagFilter = null, string[] approvedSources = null)
         {
             var trimmed = (stdout ?? string.Empty).Trim();
             if (string.IsNullOrEmpty(trimmed))
@@ -2572,6 +3425,19 @@ namespace Start.Cli
 
             const int MaxMatches = 6;
             const int MaxItemChars = 160;
+
+            bool MatchesApprovedSources(string candidateText)
+            {
+                if (approvedSources == null || approvedSources.Length == 0) return true;
+                if (string.IsNullOrWhiteSpace(candidateText)) return false;
+                return approvedSources.Any(src => candidateText.Contains(src, StringComparison.OrdinalIgnoreCase));
+            }
+
+            bool MatchesTagFilter(JsonElement item)
+            {
+                if (string.IsNullOrWhiteSpace(tagFilter)) return true;
+                return item.GetRawText().Contains(tagFilter, StringComparison.OrdinalIgnoreCase);
+            }
 
             if ((trimmed.StartsWith("{") && trimmed.EndsWith("}")) || (trimmed.StartsWith("[") && trimmed.EndsWith("]")))
             {
@@ -2582,38 +3448,92 @@ namespace Start.Cli
                         var root = doc.RootElement;
                         if (root.ValueKind == JsonValueKind.Array)
                         {
-                            result.MatchCount = root.GetArrayLength();
-                            foreach (var item in root.EnumerateArray().Take(MaxMatches))
-                                result.Matches.Add(TruncateInline(item.GetRawText(), MaxItemChars));
+                            foreach (var item in root.EnumerateArray())
+                            {
+                                if (!MatchesTagFilter(item) || !MatchesApprovedSources(item.GetRawText())) continue;
+                                result.MatchCount++;
+                                if (result.Matches.Count < MaxMatches)
+                                    result.Matches.Add(TruncateInline(FormatMatchItem(item), MaxItemChars));
+                            }
                             return;
                         }
 
                         if (root.ValueKind == JsonValueKind.Object)
                         {
-                            if (root.TryGetProperty("unresolved", out var unres) && unres.ValueKind == JsonValueKind.Array)
+                            // Unwrap Proj-CLI emit_json("tag", data) envelope if present
+                            var body = (root.TryGetProperty("data", out var dataProp) && dataProp.ValueKind == JsonValueKind.Object)
+                                ? dataProp
+                                : root;
+
+                            if (body.TryGetProperty("unresolved", out var unres) && unres.ValueKind == JsonValueKind.Array)
                             {
                                 foreach (var u in unres.EnumerateArray().Take(5))
-                                    result.Unresolved.Add(TruncateInline(u.ValueKind == JsonValueKind.String ? u.GetString() : u.GetRawText(), MaxItemChars));
+                                {
+                                    var rawU = u.ValueKind == JsonValueKind.String ? u.GetString() : u.GetRawText();
+                                    if (string.IsNullOrWhiteSpace(tagFilter) || (rawU != null && rawU.Contains(tagFilter, StringComparison.OrdinalIgnoreCase)))
+                                        result.Unresolved.Add(TruncateInline(rawU, MaxItemChars));
+                                }
                             }
-                            if (root.TryGetProperty("brokenLinks", out var bl) && bl.ValueKind == JsonValueKind.Array)
+                            if (body.TryGetProperty("unresolvedRefs", out var unresRefs) && unresRefs.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var u in unresRefs.EnumerateArray().Take(5))
+                                {
+                                    var rawU = u.ValueKind == JsonValueKind.String ? u.GetString() : u.GetRawText();
+                                    if (string.IsNullOrWhiteSpace(tagFilter) || (rawU != null && rawU.Contains(tagFilter, StringComparison.OrdinalIgnoreCase)))
+                                        result.Unresolved.Add(TruncateInline(rawU, MaxItemChars));
+                                }
+                            }
+                            if (body.TryGetProperty("brokenLinks", out var bl) && bl.ValueKind == JsonValueKind.Array)
                             {
                                 foreach (var b in bl.EnumerateArray().Take(5))
                                     result.Unresolved.Add(TruncateInline(b.ValueKind == JsonValueKind.String ? b.GetString() : b.GetRawText(), MaxItemChars));
                             }
 
-                            var arrayKeys = new[] { "matches", "hits", "items", "results", "records", "evidence", "tags", "blocks" };
+                            // Proj `tag` shape: data.documents[].matches
+                            if (body.TryGetProperty("documents", out var docsArr) && docsArr.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var docItem in docsArr.EnumerateArray())
+                                {
+                                    var docPath = docItem.TryGetProperty("rel_path", out var rp) && rp.ValueKind == JsonValueKind.String ? rp.GetString() : string.Empty;
+                                    var docCode = docItem.TryGetProperty("doc_code", out var dc) && dc.ValueKind == JsonValueKind.String ? dc.GetString() : string.Empty;
+                                    if (!MatchesApprovedSources(docPath + " " + docCode)) continue;
+
+                                    if (docItem.TryGetProperty("matches", out var mArr) && mArr.ValueKind == JsonValueKind.Array && mArr.GetArrayLength() > 0)
+                                    {
+                                        foreach (var m in mArr.EnumerateArray())
+                                        {
+                                            result.MatchCount++;
+                                            if (result.Matches.Count < MaxMatches)
+                                                result.Matches.Add(TruncateInline((string.IsNullOrEmpty(docPath) ? docCode : docPath) + " | " + FormatMatchItem(m), MaxItemChars));
+                                        }
+                                    }
+                                    else
+                                    {
+                                        result.MatchCount++;
+                                        if (result.Matches.Count < MaxMatches)
+                                            result.Matches.Add(TruncateInline(FormatMatchItem(docItem), MaxItemChars));
+                                    }
+                                }
+                                return;
+                            }
+
+                            var arrayKeys = new[] { "matches", "hits", "bindings", "nodes", "items", "results", "records", "evidence", "tags", "blocks", "entities" };
                             foreach (var key in arrayKeys)
                             {
-                                if (root.TryGetProperty(key, out var arr) && arr.ValueKind == JsonValueKind.Array)
+                                if (body.TryGetProperty(key, out var arr) && arr.ValueKind == JsonValueKind.Array)
                                 {
-                                    result.MatchCount = arr.GetArrayLength();
-                                    foreach (var item in arr.EnumerateArray().Take(MaxMatches))
-                                        result.Matches.Add(TruncateInline(FormatMatchItem(item), MaxItemChars));
+                                    foreach (var item in arr.EnumerateArray())
+                                    {
+                                        if (!MatchesTagFilter(item) || !MatchesApprovedSources(item.GetRawText())) continue;
+                                        result.MatchCount++;
+                                        if (result.Matches.Count < MaxMatches)
+                                            result.Matches.Add(TruncateInline(FormatMatchItem(item), MaxItemChars));
+                                    }
                                     return;
                                 }
                             }
 
-                            if (root.TryGetProperty("count", out var cnt) && cnt.ValueKind == JsonValueKind.Number && cnt.TryGetInt32(out var n))
+                            if (body.TryGetProperty("count", out var cnt) && cnt.ValueKind == JsonValueKind.Number && cnt.TryGetInt32(out var n))
                             {
                                 result.MatchCount = n;
                                 if (n > 0)
@@ -2621,7 +3541,7 @@ namespace Start.Cli
                                 return;
                             }
 
-                            if (root.TryGetProperty("found", out var foundProp) && foundProp.ValueKind == JsonValueKind.True)
+                            if (body.TryGetProperty("found", out var foundProp) && foundProp.ValueKind == JsonValueKind.True)
                             {
                                 result.MatchCount = 1;
                                 result.Matches.Add(TruncateInline(trimmed, MaxItemChars));
@@ -2635,9 +3555,14 @@ namespace Start.Cli
 
             // Plain text fallback: each non-empty line is a match.
             var lines = trimmed.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            result.MatchCount = lines.Length;
-            foreach (var l in lines.Take(MaxMatches))
-                result.Matches.Add(TruncateInline(l.Trim(), MaxItemChars));
+            foreach (var l in lines)
+            {
+                if (!string.IsNullOrWhiteSpace(tagFilter) && !l.Contains(tagFilter, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!MatchesApprovedSources(l)) continue;
+                result.MatchCount++;
+                if (result.Matches.Count < MaxMatches)
+                    result.Matches.Add(TruncateInline(l.Trim(), MaxItemChars));
+            }
         }
 
         private static string FormatMatchItem(JsonElement item)
@@ -2927,14 +3852,14 @@ namespace Start.Cli
                 ["trial"]   = ("interactive/loopback", "Launch Turnstile-protected 14-day browser trial with RFC 8252 loopback or pickup code.", "codyte trial <cli> [--email <addr>] [--headless] [--dry-run]", new[] { "--email", "--headless", "--dry-run", "--timeout" }),
                 ["license"] = ("dry-run/--apply", "Install a local .lic file or redeem a one-time START-XXXX-XXXX pickup code.", "codyte license <cli> (--file <path> | --pickup <code>) [--apply]", new[] { "--file", "--pickup", "--apply" }),
                 ["update"]  = ("dry-run/--apply", "Universal 1-command update across codyte, Proj-CLI, and all installed START CLIs (PATH & .lic safe).", "codyte update [cli|--all] [--apply]", new[] { "--all", "--apply" }),
-                ["bench"]   = ("read-only/--dry-run", "Benchmark shim vs daemon transport latency with median, min, max, samples, and phase timings.", "codyte bench <cli> [--runs <N>] [--args \"<...>\"] [--compare shim,daemon] [--dry-run]", new[] { "--runs", "--args", "--compare", "--dry-run" }),
+                ["bench"]   = ("read-only/--dry-run", "Benchmark direct-exe vs shim-ps1 vs daemon with semantic JSON and target identity parity.", "codyte bench <cli> [--runs <N>] [--args \"<...>\"] [--compare direct-exe,shim-ps1,daemon] [--dry-run]", new[] { "--runs", "--args", "--compare", "--dry-run" }),
                 ["doctor"]  = ("read-only", "Unified 1-call diagnostic across PATH, binaries, licenses, and companion skills.", "codyte doctor [cli|--all]", new[] { "--all" }),
                 ["skills"]  = ("read-only/dry-run/--apply", "Inspect ROI proof or install/sync onecall, navindex, handoff + CLI skills.", "codyte skills <info|install|sync> [--apply] [--host <name>]", new[] { "--apply", "--host" }),
                 ["proj"]    = ("forwarding", "Forward PDF/Excel/DOCX/DWG/.zip indexing & audit commands to Proj-CLI.", "codyte proj <verb ...>", Array.Empty<string>()),
                 ["audit"]   = ("read-only", "Cross-discipline io-manifest/v1 orchestration across installed CLIs.", "codyte audit [--manifest <path>]", new[] { "--manifest" }),
                 ["fat"]     = ("dry-run/--mock/--apply", "Run declarative Contract 2 FAT scenarios via fat-runner.ps1.", "codyte fat --scenario <path> [--mock|--apply]", new[] { "--scenario", "--mock", "--apply" }),
                 ["profile"] = ("read-only/dry-run/--apply", "Init, show, or validate .codyte.json project profile (codyte-profile/v1, readOnly guard).", "codyte profile <init|show|validate> [--dir <path>] [--apply] [--force]", new[] { "--dir", "--apply", "--force" }),
-                ["trace"]   = ("read-only/--dry-run", "Trace an engineering tag across docs (proj/cad), PLC (tia), and HMI (elipse) with broken-link detection.", "codyte trace <tag> [--dir <path>] [--db <path>] [--dry-run]", new[] { "--dir", "--db", "--dry-run" }),
+                ["trace"]   = ("read-only/--dry-run", "Trace a tag across docs (proj/cad), PLC (tia trace-index), and HMI (wincc-classic/elipse).", "codyte trace <tag> [--dir <path>] [--db <path>] [--dry-run]", new[] { "--dir", "--db", "--dry-run" }),
                 ["feedback"]= ("dry-run/--apply", "Generate a locally redacted Markdown feedback draft (never auto-uploads).", "codyte feedback [--out <path>] [--dir <path>] [--bench <cli>] [--apply]", new[] { "--out", "--dir", "--bench", "--apply" }),
                 ["mcp"]     = ("stdio/json-rpc", "Run resident MCP JSON-RPC 2.0 gateway (cli_run, cli_batch, cli_daemon, cli_detect).", "codyte mcp", Array.Empty<string>()),
                 ["version"] = ("read-only", "Show Codyte CLI Hub version and metadata.", "codyte version", Array.Empty<string>()),
