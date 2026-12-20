@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 
 namespace Start.Cli
 {
@@ -16,6 +17,8 @@ namespace Start.Cli
         public string LatestPath { get; set; }
         public string PackagePath { get; set; }
         public string EnvHomeVar { get; set; }
+        public string BootVerb { get; set; }
+        public string[] ProjectExtensions { get; set; }
         public string[] SkillAliases { get; set; }
         public string[] SuiteProgramHints { get; set; }
         public string SuiteDisplayName { get; set; }
@@ -32,8 +35,44 @@ namespace Start.Cli
 
     internal static class Catalog
     {
-        public const string HubVersion = "0.1.0";
+        public static readonly string HubVersion = ResolveHubVersion();
         public const string DefaultSiteBase = "https://startautomation.com.br";
+
+        internal static string ResolveHubVersion()
+        {
+            var asm = typeof(Catalog).Assembly;
+            var infoAttr = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
+            if (infoAttr != null && !string.IsNullOrWhiteSpace(infoAttr.InformationalVersion))
+            {
+                var raw = infoAttr.InformationalVersion.Trim();
+                var plusIdx = raw.IndexOf('+');
+                if (plusIdx > 0)
+                    raw = raw.Substring(0, plusIdx).Trim();
+                if (!string.IsNullOrWhiteSpace(raw))
+                    return raw;
+            }
+
+            var ver = asm.GetName().Version;
+            if (ver != null)
+            {
+                var patch = ver.Build >= 0 ? ver.Build : 0;
+                return string.Format("{0}.{1}.{2}", ver.Major, ver.Minor, patch);
+            }
+
+            return "0.3.0";
+        }
+
+        public static readonly ProductSpec HubProduct = new ProductSpec
+        {
+            Id = "codyte", Name = "Codyte-CLI", Command = "codyte", Slug = "codyte-cli",
+            InstallFolder = "codyte-cli", LicFileName = null, Commercial = false,
+            LatestPath = "/codyte/latest.json", PackagePath = "/codyte/pacote.zip",
+            EnvHomeVar = "CODYTE_CLI_HOME", BootVerb = "detect",
+            ProjectExtensions = Array.Empty<string>(),
+            SkillAliases = new[] { "codyte-cli", "codyte" },
+            SuiteDisplayName = "START Engineering CLI Hub",
+            SuiteProgramHints = Array.Empty<string>()
+        };
 
         public static readonly ProductSpec[] Products = new[]
         {
@@ -42,7 +81,9 @@ namespace Start.Cli
                 Id = "cad", Name = "AutoCAD-CLI", Command = "cad", Slug = "autocad-cli",
                 InstallFolder = "autocad-cli", LicFileName = "cad.lic", Commercial = true,
                 LatestPath = "/autocad-cli/latest.json", PackagePath = "/autocad-cli/pacote.zip",
-                EnvHomeVar = "CAD_CLI_HOME", SkillAliases = new[] { "cad", "autocad-cli" },
+                EnvHomeVar = "CAD_CLI_HOME", BootVerb = "env",
+                ProjectExtensions = new[] { "dwg", "dxf" },
+                SkillAliases = new[] { "cad", "autocad-cli" },
                 SuiteDisplayName = "Autodesk AutoCAD",
                 SuiteProgramHints = new[] { @"Autodesk\AutoCAD" }
             },
@@ -51,7 +92,9 @@ namespace Start.Cli
                 Id = "tia", Name = "Tia-Portal-CLI", Command = "tia", Slug = "tia-portal-cli",
                 InstallFolder = "tia-portal-cli", LicFileName = "tia.lic", Commercial = true,
                 LatestPath = "/tia-portal-cli/latest.json", PackagePath = "/tia-portal-cli/pacote.zip",
-                EnvHomeVar = "TIA_CLI_HOME", SkillAliases = new[] { "tia", "tia-portal-cli" },
+                EnvHomeVar = "TIA_CLI_HOME", BootVerb = "env",
+                ProjectExtensions = new[] { "ap19", "ap20", "ap21", "al21", "scl" },
+                SkillAliases = new[] { "tia", "tia-portal-cli" },
                 SuiteDisplayName = "Siemens TIA Portal",
                 SuiteProgramHints = new[] { @"Siemens\Automation\Portal" }
             },
@@ -60,7 +103,9 @@ namespace Start.Cli
                 Id = "revit", Name = "Revit-CLI", Command = "revit", Slug = "revit-cli",
                 InstallFolder = "revit-cli", LicFileName = "revit.lic", Commercial = true,
                 LatestPath = "/revit-cli/latest.json", PackagePath = "/revit-cli/pacote.zip",
-                EnvHomeVar = "REVIT_CLI_HOME", SkillAliases = new[] { "revit", "revit-cli" },
+                EnvHomeVar = "REVIT_CLI_HOME", BootVerb = "env",
+                ProjectExtensions = new[] { "rvt", "rfa", "rte", "ifc" },
+                SkillAliases = new[] { "revit", "revit-cli" },
                 SuiteDisplayName = "Autodesk Revit",
                 SuiteProgramHints = new[] { @"Autodesk\Revit" }
             },
@@ -69,7 +114,9 @@ namespace Start.Cli
                 Id = "solid", Name = "SolidWorks-CLI", Command = "solid", Slug = "solidworks-cli",
                 InstallFolder = "solidworks-cli", LicFileName = "solid.lic", Commercial = true,
                 LatestPath = "/solidworks-cli/latest.json", PackagePath = "/solidworks-cli/pacote.zip",
-                EnvHomeVar = "SOLID_CLI_HOME", SkillAliases = new[] { "solid", "solidworks-cli" },
+                EnvHomeVar = "SOLID_CLI_HOME", BootVerb = "env",
+                ProjectExtensions = new[] { "sldprt", "sldasm", "slddrw" },
+                SkillAliases = new[] { "solid", "solidworks-cli" },
                 SuiteDisplayName = "SOLIDWORKS",
                 SuiteProgramHints = new[] { @"SOLIDWORKS Corp\SOLIDWORKS" }
             },
@@ -78,7 +125,9 @@ namespace Start.Cli
                 Id = "codesys", Name = "CODESYS-CLI", Command = "codesys", Slug = "codesys-cli",
                 InstallFolder = "codesys-cli", LicFileName = "codesys.lic", Commercial = true,
                 LatestPath = "/codesys-cli/latest.json", PackagePath = "/codesys-cli/pacote.zip",
-                EnvHomeVar = "CODESYS_CLI_HOME", SkillAliases = new[] { "codesys", "codesys-cli" },
+                EnvHomeVar = "CODESYS_CLI_HOME", BootVerb = "env",
+                ProjectExtensions = new[] { "project", "xml", "st" },
+                SkillAliases = new[] { "codesys", "codesys-cli" },
                 SuiteDisplayName = "CODESYS V3.5",
                 SuiteProgramHints = new[] { @"CODESYS", @"3S CODESYS" }
             },
@@ -87,7 +136,9 @@ namespace Start.Cli
                 Id = "elipse", Name = "Elipse-CLI", Command = "elipse", Slug = "elipse-cli",
                 InstallFolder = "elipse-cli", LicFileName = "elipse.lic", Commercial = true,
                 LatestPath = "/elipse-cli/latest.json", PackagePath = "/elipse-cli/pacote.zip",
-                EnvHomeVar = "ELIPSE_CLI_HOME", SkillAliases = new[] { "elipse", "elipse-cli" },
+                EnvHomeVar = "ELIPSE_CLI_HOME", BootVerb = "env",
+                ProjectExtensions = new[] { "dom", "prj", "lib" },
+                SkillAliases = new[] { "elipse", "elipse-cli" },
                 SuiteDisplayName = "Elipse E3",
                 SuiteProgramHints = new[] { @"Elipse Software\Elipse E3" }
             },
@@ -96,7 +147,9 @@ namespace Start.Cli
                 Id = "proj", Name = "Proj-CLI", Command = "proj", Slug = "proj-cli",
                 InstallFolder = "proj-cli", LicFileName = null, Commercial = false,
                 LatestPath = "/proj-cli/latest.json", PackagePath = "/proj-cli/pacote.zip",
-                EnvHomeVar = "PROJ_CLI_HOME", SkillAliases = new[] { "proj", "proj-cli" },
+                EnvHomeVar = "PROJ_CLI_HOME", BootVerb = "help --json",
+                ProjectExtensions = new[] { "pdf", "xlsx", "xlsm", "docx", "dwg", "zip" },
+                SkillAliases = new[] { "proj", "proj-cli" },
                 SuiteDisplayName = "Engineering Documents (PDF/Excel/DOCX/DWG/.zip)",
                 SuiteProgramHints = Array.Empty<string>()
             }

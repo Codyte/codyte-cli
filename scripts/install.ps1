@@ -4,7 +4,9 @@ param(
     [string]$SiteBaseUrl = 'https://startautomation.com.br',
     [string]$InstallRoot = '',
     [string]$BinDir = '',
-    [switch]$SkipPathUpdate
+    [switch]$SkipPathUpdate,
+    [switch]$SkipSkillSync,
+    [switch]$SkipProj
 )
 
 $ErrorActionPreference = 'Stop'
@@ -66,25 +68,59 @@ try {
     }
 
     if (-not $SkipPathUpdate) {
+        $normBin = $BinDir.Trim().TrimEnd('\')
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
         if ([string]::IsNullOrWhiteSpace($userPath)) {
             [Environment]::SetEnvironmentVariable('Path', $BinDir, 'User')
         } else {
-            $parts = $userPath -split ';' | ForEach-Object { $_.Trim().TrimEnd('\') }
-            if ($parts -notcontains $BinDir.TrimEnd('\')) {
+            $parts = $userPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim().TrimEnd('\') }
+            if ($parts -notcontains $normBin) {
                 [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ';' + $BinDir), 'User')
             }
         }
-        if (($env:Path -split ';' | ForEach-Object { $_.Trim().TrimEnd('\') }) -notcontains $BinDir.TrimEnd('\')) {
-            $env:Path = $BinDir + ';' + $env:Path
+        $procParts = $env:Path -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim().TrimEnd('\') }
+        if ($procParts -notcontains $normBin) {
+            $env:Path = $env:Path.TrimEnd(';') + ';' + $BinDir
         }
+    }
+
+    $prevSite = $env:START_HUB_SITE_URL
+    $prevRoot = $env:START_HUB_INSTALL_ROOT
+    $prevBin  = $env:START_HUB_BIN_DIR
+    try {
+        $env:START_HUB_SITE_URL = $base
+        $env:START_HUB_INSTALL_ROOT = $InstallRoot
+        $env:START_HUB_BIN_DIR = $BinDir
+
+        if (-not $SkipSkillSync) {
+            Write-Host '[Codyte] Syncing codyte skill and agent rules...'
+            & $shimPath skills sync --apply | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "[Codyte] skills sync returned exit code $LASTEXITCODE (non-fatal)."
+            }
+        }
+
+        if (-not $SkipProj) {
+            Write-Host '[Codyte] Installing Proj-CLI (free engineering document indexer)...'
+            & $shimPath install proj --apply | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "[Codyte] install proj returned exit code $LASTEXITCODE (run 'codyte install proj --apply' to retry)."
+            }
+        }
+    } finally {
+        $env:START_HUB_SITE_URL = $prevSite
+        $env:START_HUB_INSTALL_ROOT = $prevRoot
+        $env:START_HUB_BIN_DIR = $prevBin
     }
 
     Write-Host "[Codyte] Installed Codyte CLI v$($latest.version) to $hubDir (zero UAC)."
     Write-Host '[Codyte] Next steps:'
     Write-Host '  codyte detect'
     Write-Host '  codyte skills install --apply'
-    Write-Host '  codyte install proj --apply'
+    if ($SkipProj) {
+        Write-Host '  codyte install proj --apply'
+    }
+    Write-Host '  codyte doctor'
 } finally {
     if (Test-Path -LiteralPath $tmpZip) {
         Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue

@@ -18,7 +18,7 @@ namespace Start.Cli
         private const int DefaultTimeoutMs = 30000;
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
-        private sealed class CliLaunchSpec
+        internal sealed class CliLaunchSpec
         {
             public string FileName { get; set; }
             public string[] PrefixArgs { get; set; } = Array.Empty<string>();
@@ -45,6 +45,18 @@ namespace Start.Cli
             public string Transport { get; set; }
             public long DurationMs { get; set; }
             public int? DaemonPid { get; set; }
+            public string RequestId { get; set; }
+            public string OpStatus { get; set; }
+            public bool TimedOut { get; set; }
+            public long? ConnectMs { get; set; }
+            public long? QueueMs { get; set; }
+            public long? ExecMs { get; set; }
+            public int? WorkerMajor { get; set; }
+            public int? PortalPid { get; set; }
+            public bool? RuntimeCompatible { get; set; }
+            public string FallbackReason { get; set; }
+            public string ErrorCode { get; set; }
+            public string ProfilePath { get; set; }
             public string StdOut { get; set; } = string.Empty;
             public string StdErr { get; set; } = string.Empty;
         }
@@ -196,7 +208,10 @@ namespace Start.Cli
                             ["args"] = new { type = "array", items = new { type = "string" }, description = "Arguments passed to the CLI." },
                             ["cwd"] = new { type = "string", description = "Optional working directory." },
                             ["autoDaemon"] = new { type = "boolean", description = "Start daemon automatically if not running before executing (default false)." },
-                            ["timeoutMs"] = new { type = "integer", description = "Execution timeout in milliseconds (default 30000)." }
+                            ["timeoutMs"] = new { type = "integer", description = "Overall execution timeout in milliseconds (default 30000)." },
+                            ["connectTimeoutMs"] = new { type = "integer", description = "Optional daemon pipe connect timeout in milliseconds (default min(timeoutMs, 1500))." },
+                            ["queueTimeoutMs"] = new { type = "integer", description = "Optional daemon queue wait timeout in milliseconds." },
+                            ["execTimeoutMs"] = new { type = "integer", description = "Optional daemon execution deadline in milliseconds (defaults to timeoutMs)." }
                         },
                         required = new[] { "cli" }
                     }
@@ -242,7 +257,8 @@ namespace Start.Cli
                         properties = new Dictionary<string, object>
                         {
                             ["cli"] = new { type = "string", description = "CLI id or command: cad, tia, revit, solid, codesys, elipse, or proj." },
-                            ["action"] = new { type = "string", @enum = new[] { "status", "start", "stop" }, description = "Daemon lifecycle action." }
+                            ["action"] = new { type = "string", @enum = new[] { "status", "start", "stop" }, description = "Daemon lifecycle action." },
+                            ["requestId"] = new { type = "string", description = "Optional requestId for action='status' to query an in-flight or completed daemon operation." }
                         },
                         required = new[] { "cli", "action" }
                     }
@@ -338,8 +354,13 @@ namespace Start.Cli
             var autoDaemon = GetJsonBool(argsElem, "autoDaemon", false);
             var timeoutMs = GetJsonInt(argsElem, "timeoutMs", DefaultTimeoutMs);
             if (timeoutMs <= 0) timeoutMs = DefaultTimeoutMs;
+            var connectTimeoutMs = GetJsonInt(argsElem, "connectTimeoutMs", 0);
+            var queueTimeoutMs = GetJsonInt(argsElem, "queueTimeoutMs", 0);
+            var execTimeoutMs = GetJsonInt(argsElem, "execTimeoutMs", 0);
 
-            var raw = await ExecuteSingleCliAsync(env, canonicalCli, product, cliArgs, cwd, autoDaemon, timeoutMs).ConfigureAwait(false);
+            var raw = await ExecuteSingleCliAsync(
+                env, canonicalCli, product, cliArgs, cwd, autoDaemon,
+                timeoutMs, connectTimeoutMs, queueTimeoutMs, execTimeoutMs).ConfigureAwait(false);
             var payload = BuildRunPayload(raw);
             var json = HubCommands.Serialize(payload);
             var bounded = CliOutputGuard.EnforceForCurrentHost(json, env.ScratchDir, "mcp-" + canonicalCli, "START_CLI_OUTPUT_LIMIT", env.GetEnv);
@@ -372,6 +393,18 @@ namespace Start.Cli
                 exitCode = r.ExitCode,
                 durationMs = r.DurationMs,
                 daemonPid = r.DaemonPid,
+                requestId = r.RequestId,
+                opStatus = r.OpStatus,
+                timedOut = r.TimedOut ? (bool?)true : null,
+                connectMs = r.ConnectMs,
+                queueMs = r.QueueMs,
+                execMs = r.ExecMs,
+                workerMajor = r.WorkerMajor,
+                portalPid = r.PortalPid,
+                runtimeCompatible = r.RuntimeCompatible,
+                fallbackReason = r.FallbackReason,
+                code = r.ErrorCode,
+                profilePath = r.ProfilePath,
                 output = hasJsonOutput ? parsedOutput : null,
                 stdout = hasJsonOutput ? null : r.StdOut,
                 stderr = string.IsNullOrEmpty(r.StdErr) ? null : r.StdErr
@@ -385,12 +418,33 @@ namespace Start.Cli
             string[] cliArgs,
             string cwd,
             bool autoDaemon,
-            int timeoutMs)
+            int timeoutMs,
+            int connectTimeoutMs = 0,
+            int queueTimeoutMs = 0,
+            int execTimeoutMs = 0)
         {
             var sw = Stopwatch.StartNew();
             var effectiveCwd = !string.IsNullOrWhiteSpace(cwd) && Directory.Exists(cwd)
                 ? cwd
                 : Directory.GetCurrentDirectory();
+
+            var profileLoad = ProjectProfile.LoadFromDir(effectiveCwd);
+            if (profileLoad.Found && profileLoad.Profile != null && profileLoad.Profile.ReadOnly &&
+                ProjectProfile.IsMutatingInvocation(canonicalCli, cliArgs, out var blockReason))
+            {
+                sw.Stop();
+                return new RawCallResult
+                {
+                    Cli = canonicalCli,
+                    Ok = false,
+                    ExitCode = 3,
+                    Transport = "policy",
+                    DurationMs = sw.ElapsedMilliseconds,
+                    ErrorCode = "PROFILE_READ_ONLY_BLOCKED",
+                    ProfilePath = profileLoad.Path,
+                    StdErr = blockReason
+                };
+            }
 
             if (string.Equals(canonicalCli, "codyte", StringComparison.OrdinalIgnoreCase))
             {
@@ -408,31 +462,50 @@ namespace Start.Cli
                 };
             }
 
+            var effectiveConnectMs = connectTimeoutMs > 0 ? connectTimeoutMs : Math.Min(timeoutMs, CliDaemon.DefaultConnectTimeoutMs);
+            var effectiveExecMs = execTimeoutMs > 0 ? execTimeoutMs : timeoutMs;
+            var effectiveQueueMs = queueTimeoutMs > 0 ? queueTimeoutMs : 0;
+
+            int? detectedWorkerMajor = ResolveWorkerMajor(env, canonicalCli);
+            if (!detectedWorkerMajor.HasValue &&
+                string.Equals(canonicalCli, "tia", StringComparison.OrdinalIgnoreCase) &&
+                profileLoad.Found && profileLoad.Profile?.WorkerMajor > 0)
+            {
+                detectedWorkerMajor = profileLoad.Profile.WorkerMajor;
+            }
+            var hostEnv = CliDaemon.CaptureHostEnv(canonicalCli, env.GetEnv);
+            if (detectedWorkerMajor.HasValue && string.Equals(canonicalCli, "tia", StringComparison.OrdinalIgnoreCase) &&
+                !hostEnv.ContainsKey("TIA_WORKER_MAJOR"))
+            {
+                hostEnv["TIA_WORKER_MAJOR"] = detectedWorkerMajor.Value.ToString(CultureInfo.InvariantCulture);
+            }
+
             var pipeName = CliDaemon.ResolvePipeName(canonicalCli, env.GetEnv);
             var daemonReq = new CliDaemonRequest
             {
                 Version = CliDaemon.ProtocolVersion,
                 Op = "run",
+                RequestId = Guid.NewGuid().ToString("N").Substring(0, 12),
+                ConnectTimeoutMs = effectiveConnectMs,
+                QueueTimeoutMs = effectiveQueueMs,
+                ExecTimeoutMs = effectiveExecMs,
                 Args = cliArgs ?? Array.Empty<string>(),
                 Cwd = effectiveCwd,
-                Env = CliDaemon.CaptureHostEnv(canonicalCli, env.GetEnv)
+                Env = hostEnv
             };
 
-            var connectTimeout = Math.Min(timeoutMs, CliDaemon.DefaultConnectTimeoutMs);
-            if (CliDaemonClient.TrySend(pipeName, daemonReq, connectTimeout, out var daemonResp))
+            var sendRes = CliDaemonClient.TrySendDetailed(pipeName, daemonReq, effectiveConnectMs, effectiveQueueMs, effectiveExecMs);
+            if (sendRes.Status == CliDaemonSendStatus.Completed && sendRes.Response != null)
             {
                 sw.Stop();
-                return new RawCallResult
-                {
-                    Cli = canonicalCli,
-                    Ok = daemonResp.Ok && daemonResp.ExitCode == 0,
-                    ExitCode = daemonResp.ExitCode,
-                    Transport = "daemon",
-                    DurationMs = sw.ElapsedMilliseconds,
-                    DaemonPid = daemonResp.DaemonPid > 0 ? (int?)daemonResp.DaemonPid : null,
-                    StdOut = daemonResp.Stdout ?? string.Empty,
-                    StdErr = daemonResp.Stderr ?? string.Empty
-                };
+                return BuildDaemonRawResult(canonicalCli, sendRes, sw.ElapsedMilliseconds, detectedWorkerMajor);
+            }
+
+            // CRITICAL: Once the daemon accepted/dispatched the request, NEVER auto-retry or fall back to standalone process.
+            if (sendRes.Dispatched)
+            {
+                sw.Stop();
+                return BuildDispatchedFailureResult(canonicalCli, sendRes, sw.ElapsedMilliseconds, detectedWorkerMajor);
             }
 
             var launch = ResolveCliLaunch(env, product);
@@ -446,41 +519,47 @@ namespace Start.Cli
                     ExitCode = 1,
                     Transport = "none",
                     DurationMs = sw.ElapsedMilliseconds,
+                    WorkerMajor = detectedWorkerMajor,
                     StdErr = product.Name + " is not installed. Run: codyte install " + product.Id + " --apply"
                 };
             }
 
+            string fallbackReason = null;
+            bool? runtimeCompatible = detectedWorkerMajor.HasValue ? (bool?)true : null;
+
             if (autoDaemon && launch.IsDirectExe)
             {
-                var spawnEnv = CliDaemon.CaptureHostEnv(canonicalCli, env.GetEnv);
-                if (CliDaemonClient.EnsureStartedAndSend(
+                var startRes = CliDaemonClient.EnsureStartedAndSendDetailed(
                     pipeName,
                     launch.FileName,
                     "--daemon-serve",
                     daemonReq,
                     Math.Min(timeoutMs, CliDaemon.DefaultStartupTimeoutMs),
-                    connectTimeout,
-                    out var startedResp,
+                    effectiveConnectMs,
+                    effectiveQueueMs,
+                    effectiveExecMs,
                     effectiveCwd,
-                    spawnEnv))
+                    hostEnv);
+
+                if (startRes.SendResult != null && startRes.SendResult.Status == CliDaemonSendStatus.Completed && startRes.SendResult.Response != null)
                 {
                     sw.Stop();
-                    return new RawCallResult
-                    {
-                        Cli = canonicalCli,
-                        Ok = startedResp.Ok && startedResp.ExitCode == 0,
-                        ExitCode = startedResp.ExitCode,
-                        Transport = "daemon",
-                        DurationMs = sw.ElapsedMilliseconds,
-                        DaemonPid = startedResp.DaemonPid > 0 ? (int?)startedResp.DaemonPid : null,
-                        StdOut = startedResp.Stdout ?? string.Empty,
-                        StdErr = startedResp.Stderr ?? string.Empty
-                    };
+                    return BuildDaemonRawResult(canonicalCli, startRes.SendResult, sw.ElapsedMilliseconds, detectedWorkerMajor);
                 }
+
+                if (startRes.SendResult != null && startRes.SendResult.Dispatched)
+                {
+                    sw.Stop();
+                    return BuildDispatchedFailureResult(canonicalCli, startRes.SendResult, sw.ElapsedMilliseconds, detectedWorkerMajor);
+                }
+
+                fallbackReason = startRes.FallbackReason;
+                if (startRes.IncompatibleDaemonServe)
+                    runtimeCompatible = false;
             }
 
             var fullArgs = launch.PrefixArgs.Concat(cliArgs ?? Array.Empty<string>()).ToArray();
-            var procRes = await RunProcessAsync(env, launch.FileName, fullArgs, effectiveCwd, timeoutMs).ConfigureAwait(false);
+            var procRes = await RunProcessAsync(env, launch.FileName, fullArgs, effectiveCwd, effectiveExecMs, hostEnv).ConfigureAwait(false);
             sw.Stop();
 
             return new RawCallResult
@@ -490,9 +569,114 @@ namespace Start.Cli
                 ExitCode = procRes.ExitCode,
                 Transport = "process",
                 DurationMs = sw.ElapsedMilliseconds,
+                ExecMs = sw.ElapsedMilliseconds,
+                WorkerMajor = detectedWorkerMajor,
+                RuntimeCompatible = runtimeCompatible,
+                FallbackReason = fallbackReason,
                 StdOut = procRes.StdOut ?? string.Empty,
                 StdErr = procRes.StdErr ?? string.Empty
             };
+        }
+
+        private static RawCallResult BuildDaemonRawResult(string canonicalCli, CliDaemonSendResult sendRes, long totalMs, int? detectedWorkerMajor)
+        {
+            var resp = sendRes.Response;
+            ExtractDiagnostics(resp.Extra, out var extraMajor, out var portalPid, out var extraCompat);
+            return new RawCallResult
+            {
+                Cli = canonicalCli,
+                Ok = resp.Ok && resp.ExitCode == 0,
+                ExitCode = resp.ExitCode,
+                Transport = "daemon",
+                DurationMs = totalMs,
+                DaemonPid = resp.DaemonPid > 0 ? (int?)resp.DaemonPid : null,
+                RequestId = sendRes.RequestId,
+                OpStatus = sendRes.OpStatus ?? resp.OpStatus ?? "completed",
+                ConnectMs = sendRes.ConnectMs,
+                QueueMs = sendRes.QueueMs >= 0 ? (long?)sendRes.QueueMs : null,
+                ExecMs = sendRes.ExecMs >= 0 ? (long?)sendRes.ExecMs : null,
+                WorkerMajor = extraMajor ?? detectedWorkerMajor,
+                PortalPid = portalPid,
+                RuntimeCompatible = extraCompat,
+                StdOut = resp.Stdout ?? string.Empty,
+                StdErr = resp.Stderr ?? string.Empty
+            };
+        }
+
+        private static RawCallResult BuildDispatchedFailureResult(string canonicalCli, CliDaemonSendResult sendRes, long totalMs, int? detectedWorkerMajor)
+        {
+            var timedOut = sendRes.Status == CliDaemonSendStatus.ExecTimeout;
+            return new RawCallResult
+            {
+                Cli = canonicalCli,
+                Ok = false,
+                ExitCode = timedOut ? 124 : 1,
+                Transport = "daemon",
+                DurationMs = totalMs,
+                RequestId = sendRes.RequestId,
+                OpStatus = string.IsNullOrWhiteSpace(sendRes.OpStatus) ? (timedOut ? "running" : "unknown") : sendRes.OpStatus,
+                TimedOut = timedOut,
+                ConnectMs = sendRes.ConnectMs,
+                ExecMs = sendRes.ExecMs,
+                WorkerMajor = detectedWorkerMajor,
+                StdOut = string.Empty,
+                StdErr = sendRes.Error ?? (timedOut ? "Daemon execution deadline expired." : "Daemon transport error after dispatch.")
+            };
+        }
+
+        private static void ExtractDiagnostics(
+            IDictionary<string, object> extra,
+            out int? workerMajor,
+            out int? portalPid,
+            out bool? runtimeCompatible)
+        {
+            workerMajor = null;
+            portalPid = null;
+            runtimeCompatible = null;
+            if (extra == null) return;
+
+            var wm = CliDaemonJson.GetInt(extra, "workerMajor", -1);
+            if (wm > 0) workerMajor = wm;
+            var pp = CliDaemonJson.GetInt(extra, "portalPid", -1);
+            if (pp > 0) portalPid = pp;
+            if (extra.ContainsKey("runtimeCompatible"))
+                runtimeCompatible = CliDaemonJson.GetBool(extra, "runtimeCompatible", true);
+        }
+
+        internal static int? ResolveWorkerMajor(HubEnvironment env, string canonicalCli)
+        {
+            if (!string.Equals(canonicalCli, "tia", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            var envMajor = env?.GetEnv("TIA_WORKER_MAJOR");
+            if (!string.IsNullOrWhiteSpace(envMajor) && int.TryParse(envMajor.Trim(), out var parsed) && parsed > 0)
+                return parsed;
+
+            if (env?.ProgramFilesRoots == null) return null;
+            var foundMajors = new HashSet<int>();
+            foreach (var root in env.ProgramFilesRoots)
+            {
+                if (string.IsNullOrWhiteSpace(root)) continue;
+                var automationDir = Path.Combine(root, "Siemens", "Automation");
+                if (!Directory.Exists(automationDir)) continue;
+                try
+                {
+                    foreach (var d in Directory.GetDirectories(automationDir, "Portal V*"))
+                    {
+                        var leaf = Path.GetFileName(d);
+                        if (leaf != null && leaf.StartsWith("Portal V", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var numStr = leaf.Substring("Portal V".Length).Trim();
+                            var digits = new string(numStr.TakeWhile(char.IsDigit).ToArray());
+                            if (int.TryParse(digits, out var m) && m > 0)
+                                foundMajors.Add(m);
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return foundMajors.Count == 1 ? (int?)foundMajors.First() : null;
         }
 
         // ------------------------------------------------------------------
@@ -659,6 +843,7 @@ namespace Start.Cli
                     ok = r.Ok,
                     exitCode = r.ExitCode,
                     transport = r.Transport,
+                    code = r.ErrorCode,
                     durationMs = r.DurationMs,
                     truncated = v.Truncated,
                     shownBytes = v.ShownBytes,
@@ -810,6 +995,13 @@ namespace Start.Cli
 
             var pipeName = CliDaemon.ResolvePipeName(product.Command, env.GetEnv);
             var hostEnv = CliDaemon.CaptureHostEnv(product.Command, env.GetEnv);
+            var requestId = GetJsonString(argsElem, "requestId");
+            var detectedMajor = ResolveWorkerMajor(env, product.Command);
+            if (detectedMajor.HasValue && string.Equals(product.Command, "tia", StringComparison.OrdinalIgnoreCase) &&
+                !hostEnv.ContainsKey("TIA_WORKER_MAJOR"))
+            {
+                hostEnv["TIA_WORKER_MAJOR"] = detectedMajor.Value.ToString(CultureInfo.InvariantCulture);
+            }
 
             switch (action)
             {
@@ -819,6 +1011,7 @@ namespace Start.Cli
                     {
                         Version = CliDaemon.ProtocolVersion,
                         Op = "status",
+                        RequestId = string.IsNullOrWhiteSpace(requestId) ? null : requestId.Trim(),
                         Args = Array.Empty<string>(),
                         Cwd = Directory.GetCurrentDirectory(),
                         Env = hostEnv
@@ -826,6 +1019,7 @@ namespace Start.Cli
 
                     if (CliDaemonClient.TrySend(pipeName, req, CliDaemon.DefaultConnectTimeoutMs, out var resp))
                     {
+                        ExtractDiagnostics(resp.Extra, out var extraMajor, out var portalPid, out var extraCompat);
                         return (HubCommands.Serialize(new
                         {
                             ok = true,
@@ -838,6 +1032,13 @@ namespace Start.Cli
                             idleRemainingMs = resp.IdleRemainingMs,
                             requestsServed = resp.RequestsServed,
                             warm = resp.Warm,
+                            requestId = resp.RequestId,
+                            opStatus = resp.OpStatus,
+                            queueMs = resp.QueueMs >= 0 ? (long?)resp.QueueMs : null,
+                            execMs = resp.ExecMs >= 0 ? (long?)resp.ExecMs : null,
+                            workerMajor = extraMajor ?? detectedMajor,
+                            portalPid,
+                            runtimeCompatible = extraCompat,
                             extra = resp.Extra
                         }), false);
                     }
@@ -848,7 +1049,10 @@ namespace Start.Cli
                         cli = product.Command,
                         action = "status",
                         running = false,
-                        pipe = pipeName
+                        pipe = pipeName,
+                        requestId = string.IsNullOrWhiteSpace(requestId) ? null : requestId.Trim(),
+                        opStatus = string.IsNullOrWhiteSpace(requestId) ? null : "unknown",
+                        workerMajor = detectedMajor
                     }), false);
                 }
 
@@ -926,9 +1130,11 @@ namespace Start.Cli
                         }), true);
                     }
 
-                    var startedResp = await StartDaemonAndPingAsync(launch, pipeName, pingReq, hostEnv, CliDaemon.DefaultStartupTimeoutMs).ConfigureAwait(false);
+                    var startResult = await StartDaemonAndPingAsync(launch, pipeName, pingReq, hostEnv, CliDaemon.DefaultStartupTimeoutMs).ConfigureAwait(false);
+                    var startedResp = startResult?.SendResult?.Response;
                     if (startedResp != null)
                     {
+                        ExtractDiagnostics(startedResp.Extra, out var extraMajor, out var portalPid, out var extraCompat);
                         return (HubCommands.Serialize(new
                         {
                             ok = true,
@@ -938,8 +1144,30 @@ namespace Start.Cli
                             pipe = pipeName,
                             daemonPid = startedResp.DaemonPid,
                             uptimeMs = startedResp.UptimeMs,
-                            warm = startedResp.Warm
+                            warm = startedResp.Warm,
+                            workerMajor = extraMajor ?? detectedMajor,
+                            portalPid,
+                            runtimeCompatible = extraCompat ?? true
                         }), false);
+                    }
+
+                    if (startResult != null && startResult.ExitedEarly)
+                    {
+                        return (HubCommands.Serialize(new
+                        {
+                            ok = false,
+                            cli = product.Command,
+                            action = "start",
+                            pipe = pipeName,
+                            workerMajor = detectedMajor,
+                            runtimeCompatible = !startResult.IncompatibleDaemonServe,
+                            incompatibleDaemonServe = startResult.IncompatibleDaemonServe,
+                            earlyExitCode = startResult.EarlyExitCode,
+                            fallbackReason = startResult.FallbackReason,
+                            error = startResult.IncompatibleDaemonServe
+                                ? "Daemon worker exited immediately with exit code " + startResult.EarlyExitCode + " (--daemon-serve incompatible or runtime mismatch)."
+                                : "Daemon worker exited immediately before binding pipe."
+                        }), true);
                     }
 
                     return (HubCommands.Serialize(new
@@ -948,6 +1176,8 @@ namespace Start.Cli
                         cli = product.Command,
                         action = "start",
                         pipe = pipeName,
+                        workerMajor = detectedMajor,
+                        fallbackReason = startResult?.FallbackReason ?? "daemon-startup-timeout",
                         error = "Daemon did not respond to ping within " + CliDaemon.DefaultStartupTimeoutMs + " ms."
                     }), true);
                 }
@@ -963,7 +1193,7 @@ namespace Start.Cli
             }
         }
 
-        private static async Task<CliDaemonResponse> StartDaemonAndPingAsync(
+        private static async Task<CliDaemonStartResult> StartDaemonAndPingAsync(
             CliLaunchSpec launch,
             string pipeName,
             CliDaemonRequest pingReq,
@@ -972,7 +1202,7 @@ namespace Start.Cli
         {
             var exePath = ResolveExecutablePath(launch.FileName);
             if (string.IsNullOrWhiteSpace(exePath))
-                return null;
+                return new CliDaemonStartResult { Started = false, FallbackReason = "worker-exe-not-found" };
 
             var argParts = new List<string>();
             if (launch.PrefixArgs != null)
@@ -983,26 +1213,70 @@ namespace Start.Cli
             argParts.Add("--daemon-serve");
             var argsLine = string.Join(" ", argParts);
 
-            var pid = CliDaemon.StartDetached(exePath, argsLine, launch.InstallDir, spawnEnv);
+            int pid;
+            var hProc = CliDaemon.StartDetachedWithHandle(exePath, argsLine, out pid, launch.InstallDir, spawnEnv);
             if (pid <= 0)
-                return null;
-
-            var sw = Stopwatch.StartNew();
-            var delay = 15;
-            while (sw.ElapsedMilliseconds < startupTimeoutMs)
             {
-                if (CliDaemonClient.TrySend(pipeName, pingReq, CliDaemon.DefaultConnectTimeoutMs, out var resp))
-                    return resp;
-                if (!IsProcessAlive(pid))
-                    return CliDaemonClient.TrySend(pipeName, pingReq, CliDaemon.DefaultConnectTimeoutMs, out resp) ? resp : null;
-
-                var rem = (int)(startupTimeoutMs - sw.ElapsedMilliseconds);
-                if (rem <= 0) break;
-                await Task.Delay(Math.Min(delay, rem)).ConfigureAwait(false);
-                if (delay < 100) delay = Math.Min(100, delay * 2);
+                CliDaemon.CloseProcessHandle(hProc);
+                return new CliDaemonStartResult { Started = false, FallbackReason = "daemon-spawn-failed" };
             }
 
-            return CliDaemonClient.TrySend(pipeName, pingReq, CliDaemon.DefaultConnectTimeoutMs, out var finalResp) ? finalResp : null;
+            try
+            {
+                var sw = Stopwatch.StartNew();
+                var delay = 15;
+                while (sw.ElapsedMilliseconds < startupTimeoutMs)
+                {
+                    var sent = CliDaemonClient.TrySendDetailed(pipeName, pingReq, CliDaemon.DefaultConnectTimeoutMs, 0, CliDaemon.DefaultConnectTimeoutMs);
+                    if (sent.Status == CliDaemonSendStatus.Completed && sent.Response != null)
+                        return new CliDaemonStartResult { Started = true, SpawnedPid = pid, SendResult = sent };
+
+                    int earlyCode;
+                    var exited = CliDaemon.TryGetProcessExitCode(hProc, out earlyCode);
+                    if (!exited && hProc == IntPtr.Zero && !IsProcessAlive(pid))
+                    {
+                        exited = true;
+                        earlyCode = 1;
+                    }
+
+                    if (exited)
+                    {
+                        var raceSent = CliDaemonClient.TrySendDetailed(pipeName, pingReq, CliDaemon.DefaultConnectTimeoutMs, 0, CliDaemon.DefaultConnectTimeoutMs);
+                        if (raceSent.Status == CliDaemonSendStatus.Completed && raceSent.Response != null)
+                            return new CliDaemonStartResult { Started = true, SpawnedPid = pid, SendResult = raceSent };
+
+                        return new CliDaemonStartResult
+                        {
+                            Started = false,
+                            SpawnedPid = pid,
+                            ExitedEarly = true,
+                            EarlyExitCode = earlyCode,
+                            IncompatibleDaemonServe = earlyCode != 0,
+                            FallbackReason = earlyCode != 0
+                                ? "daemon-serve-incompatible-exit-" + earlyCode.ToString(CultureInfo.InvariantCulture)
+                                : "daemon-serve-exited-0"
+                        };
+                    }
+
+                    var rem = (int)(startupTimeoutMs - sw.ElapsedMilliseconds);
+                    if (rem <= 0) break;
+                    await Task.Delay(Math.Min(delay, rem)).ConfigureAwait(false);
+                    if (delay < 100) delay = Math.Min(100, delay * 2);
+                }
+
+                var finalSent = CliDaemonClient.TrySendDetailed(pipeName, pingReq, CliDaemon.DefaultConnectTimeoutMs, 0, CliDaemon.DefaultConnectTimeoutMs);
+                return new CliDaemonStartResult
+                {
+                    Started = finalSent.Status == CliDaemonSendStatus.Completed && finalSent.Response != null,
+                    SpawnedPid = pid,
+                    FallbackReason = finalSent.Status == CliDaemonSendStatus.Completed ? null : "daemon-startup-timeout",
+                    SendResult = finalSent
+                };
+            }
+            finally
+            {
+                CliDaemon.CloseProcessHandle(hProc);
+            }
         }
 
         private static string ResolveExecutablePath(string fileName)
@@ -1076,7 +1350,7 @@ namespace Start.Cli
             return true;
         }
 
-        private static CliLaunchSpec ResolveCliLaunch(HubEnvironment env, ProductSpec p)
+        internal static CliLaunchSpec ResolveCliLaunch(HubEnvironment env, ProductSpec p)
         {
             var candidateDirs = new List<string>();
             void AddDir(string d)
@@ -1198,7 +1472,13 @@ namespace Start.Cli
             return null;
         }
 
-        private static async Task<ProcessResult> RunProcessAsync(HubEnvironment env, string fileName, string[] args, string workingDir, int timeoutMs)
+        private static async Task<ProcessResult> RunProcessAsync(
+            HubEnvironment env,
+            string fileName,
+            string[] args,
+            string workingDir,
+            int timeoutMs,
+            IDictionary<string, string> envOverrides = null)
         {
             // Respect test-injected RunProcess mocks.
             if (env.RunProcess != null && env.RunProcess != HubEnvironment.DefaultRunProcess)
@@ -1214,9 +1494,19 @@ namespace Start.Cli
                 WindowStyle = ProcessWindowStyle.Hidden,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
-                StandardOutputEncoding = Utf8NoBom,
-                StandardErrorEncoding = Utf8NoBom
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
             };
+            psi.Environment["PYTHONUTF8"] = "1";
+            psi.Environment["PYTHONIOENCODING"] = "utf-8";
+            if (envOverrides != null)
+            {
+                foreach (var kv in envOverrides)
+                {
+                    if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null)
+                        psi.Environment[kv.Key] = kv.Value;
+                }
+            }
             if (!string.IsNullOrWhiteSpace(workingDir) && Directory.Exists(workingDir))
                 psi.WorkingDirectory = workingDir;
 

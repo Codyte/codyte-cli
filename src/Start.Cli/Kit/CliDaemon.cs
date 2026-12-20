@@ -147,10 +147,41 @@ namespace Start.Cli.Kit
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool CloseHandle(IntPtr hObject);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+        private const uint StillActive = 259;
+
+        /// <summary>
+        /// Checks whether a process handle returned by <see cref="StartDetachedWithHandle"/> has exited.
+        /// Returns <c>true</c> with <paramref name="exitCode"/> when exited; <c>false</c> if still running.
+        /// </summary>
+        internal static bool TryGetProcessExitCode(IntPtr hProcess, out int exitCode)
+        {
+            exitCode = 0;
+            if (hProcess == IntPtr.Zero) return false;
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return false;
+            uint code;
+            if (!GetExitCodeProcess(hProcess, out code))
+                return false;
+            if (code == StillActive)
+                return false;
+            exitCode = unchecked((int)code);
+            return true;
+        }
+
+        internal static void CloseProcessHandle(IntPtr hProcess)
+        {
+            if (hProcess != IntPtr.Zero && RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            {
+                try { CloseHandle(hProcess); } catch { }
+            }
+        }
+
         /// <summary>
         /// Spawns <paramref name="exePath"/> detached with no console window and
-        /// <c>bInheritHandles = false</c> so parent stdout/stderr pipes (e.g. PowerShell <c>| Out-Null</c>)
-        /// are never held open by the background daemon. Returns the child PID, or <c>0</c> on failure.
+        /// <c>bInheritHandles = false</c>. Returns the child PID, or <c>0</c> on failure.
         /// </summary>
         public static int StartDetached(
             string exePath,
@@ -158,8 +189,27 @@ namespace Start.Cli.Kit
             string workingDirectory = null,
             IDictionary<string, string> environmentOverrides = null)
         {
+            int pid;
+            var hProc = StartDetachedWithHandle(exePath, arguments, out pid, workingDirectory, environmentOverrides);
+            CloseProcessHandle(hProc);
+            return pid;
+        }
+
+        /// <summary>
+        /// Same as <see cref="StartDetached"/>, but retains the native process handle on Windows
+        /// so callers can detect immediate non-zero exits via <see cref="TryGetProcessExitCode"/>.
+        /// Callers MUST close the returned handle via <see cref="CloseProcessHandle"/>.
+        /// </summary>
+        internal static IntPtr StartDetachedWithHandle(
+            string exePath,
+            string arguments,
+            out int pid,
+            string workingDirectory = null,
+            IDictionary<string, string> environmentOverrides = null)
+        {
+            pid = 0;
             if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
-                return 0;
+                return IntPtr.Zero;
 
             var cwd = !string.IsNullOrWhiteSpace(workingDirectory) && Directory.Exists(workingDirectory)
                 ? workingDirectory
@@ -189,11 +239,15 @@ namespace Start.Cli.Kit
                         }
                     }
                     using (var proc = Process.Start(psi))
-                        return proc != null ? proc.Id : 0;
+                    {
+                        pid = proc != null ? proc.Id : 0;
+                        return IntPtr.Zero;
+                    }
                 }
                 catch
                 {
-                    return 0;
+                    pid = 0;
+                    return IntPtr.Zero;
                 }
             }
 
@@ -232,17 +286,18 @@ namespace Start.Cli.Kit
                     ref si,
                     out pi))
                 {
-                    return 0;
+                    pid = 0;
+                    return IntPtr.Zero;
                 }
 
-                var pid = pi.dwProcessId;
+                pid = pi.dwProcessId;
                 if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
-                if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
-                return pid;
+                return pi.hProcess;
             }
             catch
             {
-                return 0;
+                pid = 0;
+                return IntPtr.Zero;
             }
             finally
             {
@@ -349,6 +404,10 @@ namespace Start.Cli.Kit
     {
         public int Version { get; set; } = CliDaemon.ProtocolVersion;
         public string Op { get; set; } = "run";
+        public string RequestId { get; set; }
+        public int ConnectTimeoutMs { get; set; }
+        public int QueueTimeoutMs { get; set; }
+        public int ExecTimeoutMs { get; set; }
         public string[] Args { get; set; } = new string[0];
         public string Cwd { get; set; }
         public IDictionary<string, string> Env { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -371,6 +430,17 @@ namespace Start.Cli.Kit
             sb.Append("{\"v\":").Append(Version.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"op\":");
             CliDaemonJson.AppendString(sb, Op ?? "run");
+            if (!string.IsNullOrWhiteSpace(RequestId))
+            {
+                sb.Append(",\"requestId\":");
+                CliDaemonJson.AppendString(sb, RequestId);
+            }
+            if (ConnectTimeoutMs > 0)
+                sb.Append(",\"connectTimeoutMs\":").Append(ConnectTimeoutMs.ToString(CultureInfo.InvariantCulture));
+            if (QueueTimeoutMs > 0)
+                sb.Append(",\"queueTimeoutMs\":").Append(QueueTimeoutMs.ToString(CultureInfo.InvariantCulture));
+            if (ExecTimeoutMs > 0)
+                sb.Append(",\"execTimeoutMs\":").Append(ExecTimeoutMs.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"args\":[");
             if (Args != null)
             {
@@ -409,6 +479,10 @@ namespace Start.Cli.Kit
             {
                 Version = CliDaemonJson.GetInt(obj, "v", CliDaemon.ProtocolVersion),
                 Op = CliDaemonJson.GetString(obj, "op") ?? "run",
+                RequestId = CliDaemonJson.GetString(obj, "requestId"),
+                ConnectTimeoutMs = CliDaemonJson.GetInt(obj, "connectTimeoutMs", 0),
+                QueueTimeoutMs = CliDaemonJson.GetInt(obj, "queueTimeoutMs", 0),
+                ExecTimeoutMs = CliDaemonJson.GetInt(obj, "execTimeoutMs", 0),
                 Cwd = CliDaemonJson.GetString(obj, "cwd")
             };
 
@@ -460,6 +534,10 @@ namespace Start.Cli.Kit
         public long IdleRemainingMs { get; set; } = -1;
         public long RequestsServed { get; set; }
         public bool Warm { get; set; } = true;
+        public string RequestId { get; set; }
+        public string OpStatus { get; set; }
+        public long QueueMs { get; set; } = -1;
+        public long ExecMs { get; set; } = -1;
         public IDictionary<string, object> Extra { get; set; }
 
         public string ToJson()
@@ -478,6 +556,20 @@ namespace Start.Cli.Kit
                 sb.Append(",\"idleRemainingMs\":").Append(IdleRemainingMs.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"requestsServed\":").Append(RequestsServed.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"warm\":").Append(Warm ? "true" : "false");
+            if (!string.IsNullOrWhiteSpace(RequestId))
+            {
+                sb.Append(",\"requestId\":");
+                CliDaemonJson.AppendString(sb, RequestId);
+            }
+            if (!string.IsNullOrWhiteSpace(OpStatus))
+            {
+                sb.Append(",\"opStatus\":");
+                CliDaemonJson.AppendString(sb, OpStatus);
+            }
+            if (QueueMs >= 0)
+                sb.Append(",\"queueMs\":").Append(QueueMs.ToString(CultureInfo.InvariantCulture));
+            if (ExecMs >= 0)
+                sb.Append(",\"execMs\":").Append(ExecMs.ToString(CultureInfo.InvariantCulture));
             if (Extra != null)
             {
                 sb.Append(",\"extra\":");
@@ -501,7 +593,11 @@ namespace Start.Cli.Kit
                 UptimeMs = CliDaemonJson.GetLong(obj, "uptimeMs", 0),
                 IdleRemainingMs = CliDaemonJson.GetLong(obj, "idleRemainingMs", -1),
                 RequestsServed = CliDaemonJson.GetLong(obj, "requestsServed", 0),
-                Warm = CliDaemonJson.GetBool(obj, "warm", true)
+                Warm = CliDaemonJson.GetBool(obj, "warm", true),
+                RequestId = CliDaemonJson.GetString(obj, "requestId"),
+                OpStatus = CliDaemonJson.GetString(obj, "opStatus"),
+                QueueMs = CliDaemonJson.GetLong(obj, "queueMs", -1),
+                ExecMs = CliDaemonJson.GetLong(obj, "execMs", -1)
             };
 
             object rawExtra;
@@ -544,6 +640,10 @@ namespace Start.Cli.Kit
 
         private readonly object _queueLock = new object();
         private readonly Queue<WorkItem> _queue = new Queue<WorkItem>();
+        private readonly object _recordsLock = new object();
+        private readonly Dictionary<string, RequestRecord> _records = new Dictionary<string, RequestRecord>(StringComparer.Ordinal);
+        private readonly Queue<string> _recordOrder = new Queue<string>();
+        private const int MaxTrackedRecords = 128;
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private readonly ManualResetEventSlim _listeningReady = new ManualResetEventSlim(false);
         private readonly ManualResetEventSlim _exited = new ManualResetEventSlim(false);
@@ -559,10 +659,25 @@ namespace Start.Cli.Kit
         private int _disposed;
         private Exception _startupError;
 
+        private sealed class RequestRecord
+        {
+            public string RequestId;
+            public string Status;
+            public long EnqueuedStamp;
+            public long StartedStamp;
+            public long FinishedStamp;
+            public long QueueMs = -1;
+            public long ExecMs = -1;
+            public int? ExitCode;
+            public bool? Ok;
+        }
+
         private sealed class WorkItem
         {
             public CliDaemonRequest Request;
             public CliDaemonResponse Response;
+            public RequestRecord Record;
+            public long EnqueuedStamp;
             public ManualResetEventSlim Done = new ManualResetEventSlim(false);
         }
 
@@ -813,7 +928,27 @@ namespace Start.Cli.Kit
                         return;
                     }
 
-                    var item = new WorkItem { Request = req };
+                    var reqOp = !string.IsNullOrWhiteSpace(req.Op) ? req.Op.Trim().ToLowerInvariant() : "run";
+
+                    // Fast-path non-blocking status lookup for a specific requestId so callers can query
+                    // in-flight / completed operations even while the STA thread is busy executing a request.
+                    if (reqOp == "status" && !string.IsNullOrWhiteSpace(req.RequestId))
+                    {
+                        var lookupResp = BuildRequestStatusResponse(req.RequestId.Trim());
+                        writer.WriteLine(lookupResp.ToJson());
+                        return;
+                    }
+
+                    RequestRecord rec = null;
+                    var nowStamp = Stopwatch.GetTimestamp();
+                    if (reqOp == "run")
+                    {
+                        if (string.IsNullOrWhiteSpace(req.RequestId))
+                            req.RequestId = Guid.NewGuid().ToString("N").Substring(0, 12);
+                        rec = RegisterRequestRecord(req.RequestId.Trim(), nowStamp);
+                    }
+
+                    var item = new WorkItem { Request = req, Record = rec, EnqueuedStamp = nowStamp };
                     var enqueued = false;
                     lock (_queueLock)
                     {
@@ -827,7 +962,10 @@ namespace Start.Cli.Kit
 
                     if (!enqueued)
                     {
+                        if (rec != null) UpdateRecordStatus(rec, "cancelled", -1, -1, false, 1);
                         var stopping = BuildMetaResponse(false, 1, string.Empty, "Daemon is shutting down.");
+                        stopping.RequestId = req.RequestId;
+                        stopping.OpStatus = "cancelled";
                         writer.WriteLine(stopping.ToJson());
                         return;
                     }
@@ -883,13 +1021,55 @@ namespace Start.Cli.Kit
                     if (item != null)
                     {
                         _lastActivityStamp = Stopwatch.GetTimestamp();
+                        var queueMs = ElapsedMsSince(item.EnqueuedStamp);
                         try
                         {
-                            item.Response = ExecuteOnSta(item.Request);
+                            if (item.Request != null && item.Request.QueueTimeoutMs > 0 && queueMs > item.Request.QueueTimeoutMs)
+                            {
+                                var qResp = BuildMetaResponse(false, 124, string.Empty,
+                                    "Daemon queue timeout (" + item.Request.QueueTimeoutMs + " ms) exceeded after " + queueMs + " ms.");
+                                qResp.RequestId = item.Request.RequestId;
+                                qResp.OpStatus = "cancelled";
+                                qResp.QueueMs = queueMs;
+                                qResp.ExecMs = 0;
+                                if (item.Record != null) UpdateRecordStatus(item.Record, "cancelled", queueMs, 0, false, 124);
+                                item.Response = qResp;
+                            }
+                            else
+                            {
+                                var startStamp = Stopwatch.GetTimestamp();
+                                if (item.Record != null)
+                                {
+                                    lock (_recordsLock)
+                                    {
+                                        item.Record.Status = "running";
+                                        item.Record.StartedStamp = startStamp;
+                                        item.Record.QueueMs = queueMs;
+                                    }
+                                }
+                                var resp = ExecuteOnSta(item.Request);
+                                var execMs = ElapsedMsSince(startStamp);
+                                if (resp != null && item.Request != null)
+                                {
+                                    resp.RequestId = item.Request.RequestId;
+                                    resp.QueueMs = queueMs;
+                                    resp.ExecMs = execMs;
+                                    if (string.IsNullOrWhiteSpace(resp.OpStatus))
+                                        resp.OpStatus = "completed";
+                                }
+                                if (item.Record != null)
+                                    UpdateRecordStatus(item.Record, "completed", queueMs, execMs, resp != null && resp.Ok, resp != null ? resp.ExitCode : 1);
+                                item.Response = resp;
+                            }
                         }
                         catch (Exception ex)
                         {
-                            item.Response = BuildMetaResponse(false, 1, string.Empty, ex.Message);
+                            var errResp = BuildMetaResponse(false, 1, string.Empty, ex.Message);
+                            if (item.Request != null) errResp.RequestId = item.Request.RequestId;
+                            errResp.OpStatus = "completed";
+                            errResp.QueueMs = queueMs;
+                            if (item.Record != null) UpdateRecordStatus(item.Record, "completed", queueMs, -1, false, 1);
+                            item.Response = errResp;
                         }
                         finally
                         {
@@ -1009,6 +1189,84 @@ namespace Start.Cli.Kit
             return rem < 0 ? 0 : rem;
         }
 
+        private RequestRecord RegisterRequestRecord(string requestId, long enqueuedStamp)
+        {
+            var rec = new RequestRecord
+            {
+                RequestId = requestId,
+                Status = "queued",
+                EnqueuedStamp = enqueuedStamp
+            };
+            lock (_recordsLock)
+            {
+                _records[requestId] = rec;
+                _recordOrder.Enqueue(requestId);
+                while (_recordOrder.Count > MaxTrackedRecords)
+                {
+                    var oldest = _recordOrder.Dequeue();
+                    RequestRecord oldRec;
+                    if (_records.TryGetValue(oldest, out oldRec) && oldRec.Status == "completed")
+                        _records.Remove(oldest);
+                }
+            }
+            return rec;
+        }
+
+        private void UpdateRecordStatus(RequestRecord rec, string status, long queueMs, long execMs, bool ok, int exitCode)
+        {
+            lock (_recordsLock)
+            {
+                rec.Status = status;
+                rec.FinishedStamp = Stopwatch.GetTimestamp();
+                if (queueMs >= 0) rec.QueueMs = queueMs;
+                if (execMs >= 0) rec.ExecMs = execMs;
+                rec.Ok = ok;
+                rec.ExitCode = exitCode;
+            }
+        }
+
+        private CliDaemonResponse BuildRequestStatusResponse(string requestId)
+        {
+            RequestRecord rec;
+            string status = "unknown";
+            long queueMs = -1;
+            long execMs = -1;
+            int? exitCode = null;
+            bool? ok = null;
+
+            lock (_recordsLock)
+            {
+                if (_records.TryGetValue(requestId, out rec))
+                {
+                    status = rec.Status;
+                    queueMs = rec.QueueMs >= 0 ? rec.QueueMs : ElapsedMsSince(rec.EnqueuedStamp);
+                    if (rec.ExecMs >= 0)
+                        execMs = rec.ExecMs;
+                    else if (rec.StartedStamp > 0)
+                        execMs = ElapsedMsSince(rec.StartedStamp);
+                    exitCode = rec.ExitCode;
+                    ok = rec.Ok;
+                }
+            }
+
+            var resp = BuildMetaResponse(true, 0, string.Empty, string.Empty);
+            resp.RequestId = requestId;
+            resp.OpStatus = status;
+            resp.QueueMs = queueMs;
+            resp.ExecMs = execMs;
+            var extra = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "requestId", requestId },
+                { "opStatus", status }
+            };
+            if (queueMs >= 0) extra["queueMs"] = queueMs;
+            if (execMs >= 0) extra["execMs"] = execMs;
+            if (ok.HasValue) extra["completedOk"] = ok.Value;
+            if (exitCode.HasValue) extra["completedExitCode"] = exitCode.Value;
+            resp.Extra = extra;
+            return resp;
+        }
+
         private void DrainPendingQueue()
         {
             lock (_queueLock)
@@ -1016,7 +1274,10 @@ namespace Start.Cli.Kit
                 while (_queue.Count > 0)
                 {
                     var item = _queue.Dequeue();
+                    if (item.Record != null) UpdateRecordStatus(item.Record, "cancelled", -1, -1, false, 1);
                     item.Response = BuildMetaResponse(false, 1, string.Empty, "Daemon stopped before executing request.");
+                    if (item.Request != null) item.Response.RequestId = item.Request.RequestId;
+                    item.Response.OpStatus = "cancelled";
                     item.Done.Set();
                 }
             }
@@ -1045,6 +1306,38 @@ namespace Start.Cli.Kit
             try { pipe.Dispose(); }
             catch { }
         }
+    }
+
+    internal enum CliDaemonSendStatus
+    {
+        NotAvailable,
+        Completed,
+        ExecTimeout,
+        Error
+    }
+
+    internal sealed class CliDaemonSendResult
+    {
+        public CliDaemonSendStatus Status { get; set; }
+        public bool Dispatched { get; set; }
+        public string RequestId { get; set; }
+        public string OpStatus { get; set; }
+        public long ConnectMs { get; set; }
+        public long QueueMs { get; set; } = -1;
+        public long ExecMs { get; set; }
+        public CliDaemonResponse Response { get; set; }
+        public string Error { get; set; }
+    }
+
+    internal sealed class CliDaemonStartResult
+    {
+        public bool Started { get; set; }
+        public int SpawnedPid { get; set; }
+        public bool ExitedEarly { get; set; }
+        public int? EarlyExitCode { get; set; }
+        public bool IncompatibleDaemonServe { get; set; }
+        public string FallbackReason { get; set; }
+        public CliDaemonSendResult SendResult { get; set; }
     }
 
     /// <summary>
@@ -1083,43 +1376,232 @@ namespace Start.Cli.Kit
         /// </summary>
         public static bool TrySend(string pipeName, CliDaemonRequest req, int connectTimeoutMs, out CliDaemonResponse resp)
         {
-            resp = null;
+            var res = TrySendDetailed(pipeName, req, connectTimeoutMs, 0, 0);
+            resp = res.Response;
+            return res.Status == CliDaemonSendStatus.Completed && resp != null;
+        }
+
+        /// <summary>
+        /// Sends a request to a running daemon pipe with separate connect, queue, and execution deadlines.
+        /// Tracks whether the request was dispatched so callers never auto-retry an in-flight operation.
+        /// </summary>
+        public static CliDaemonSendResult TrySendDetailed(
+            string pipeName,
+            CliDaemonRequest req,
+            int connectTimeoutMs,
+            int queueTimeoutMs = 0,
+            int execTimeoutMs = 0)
+        {
             if (string.IsNullOrWhiteSpace(pipeName) || req == null)
-                return false;
+            {
+                return new CliDaemonSendResult
+                {
+                    Status = CliDaemonSendStatus.NotAvailable,
+                    Dispatched = false,
+                    Error = "Invalid pipeName or request."
+                };
+            }
+
+            if (string.IsNullOrWhiteSpace(req.RequestId))
+                req.RequestId = Guid.NewGuid().ToString("N").Substring(0, 12);
 
             var trimmedPipe = pipeName.Trim();
             if (!IsPipeAvailable(trimmedPipe))
-                return false;
+            {
+                return new CliDaemonSendResult
+                {
+                    Status = CliDaemonSendStatus.NotAvailable,
+                    Dispatched = false,
+                    RequestId = req.RequestId
+                };
+            }
 
-            var timeout = connectTimeoutMs > 0 ? connectTimeoutMs : CliDaemon.DefaultConnectTimeoutMs;
+            var connectTimeout = connectTimeoutMs > 0 ? connectTimeoutMs : CliDaemon.DefaultConnectTimeoutMs;
+            req.ConnectTimeoutMs = connectTimeout;
+            if (queueTimeoutMs > 0) req.QueueTimeoutMs = queueTimeoutMs;
+            if (execTimeoutMs > 0) req.ExecTimeoutMs = execTimeoutMs;
+
+            var dispatched = false;
+            var timedOut = false;
+            var connectSw = Stopwatch.StartNew();
+            var execSw = new Stopwatch();
             try
             {
 #if NETFRAMEWORK
-                var clientOptions = PipeOptions.None;
+                var clientOptions = PipeOptions.Asynchronous;
 #else
-                var clientOptions = PipeOptions.CurrentUserOnly;
+                var clientOptions = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
 #endif
+                string line = null;
                 using (var client = new NamedPipeClientStream(".", trimmedPipe, PipeDirection.InOut, clientOptions))
                 {
-                    client.Connect(timeout);
+                    client.Connect(connectTimeout);
+                    connectSw.Stop();
+
                     using (var writer = new StreamWriter(client, CliDaemon.Utf8NoBom, 4096, true) { AutoFlush = true, NewLine = "\n" })
                     using (var reader = new StreamReader(client, CliDaemon.Utf8NoBom, false, 4096, true))
                     {
                         writer.WriteLine(req.ToJson());
-                        var line = reader.ReadLine();
-                        if (string.IsNullOrWhiteSpace(line))
-                            return false;
+                        dispatched = true;
+                        execSw.Start();
 
-                        resp = CliDaemonResponse.FromJson(line);
-                        return resp != null;
+                        if (execTimeoutMs > 0)
+                        {
+#if NETFRAMEWORK
+                            var readTask = reader.ReadLineAsync();
+                            if (!readTask.Wait(execTimeoutMs))
+                                timedOut = true;
+                            else
+                                line = readTask.GetAwaiter().GetResult();
+#else
+                            using (var execCts = new CancellationTokenSource(execTimeoutMs))
+                            {
+                                try
+                                {
+                                    line = reader.ReadLineAsync(execCts.Token).AsTask().GetAwaiter().GetResult();
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    timedOut = true;
+                                }
+                            }
+#endif
+                        }
+                        else
+                        {
+                            line = reader.ReadLine();
+                        }
+
+                        execSw.Stop();
+                    }
+                }
+
+                if (timedOut)
+                {
+                    var probedStatus = ProbeRequestOpStatus(trimmedPipe, req.RequestId, 150);
+                    return new CliDaemonSendResult
+                    {
+                        Status = CliDaemonSendStatus.ExecTimeout,
+                        Dispatched = true,
+                        RequestId = req.RequestId,
+                        OpStatus = probedStatus,
+                        ConnectMs = connectSw.ElapsedMilliseconds,
+                        ExecMs = execSw.ElapsedMilliseconds,
+                        Error = "Daemon execution deadline (" + execTimeoutMs + " ms) expired after request was dispatched. Do not auto-retry; query cli_daemon status with requestId."
+                    };
+                }
+
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    return new CliDaemonSendResult
+                    {
+                        Status = CliDaemonSendStatus.Error,
+                        Dispatched = dispatched,
+                        RequestId = req.RequestId,
+                        OpStatus = "unknown",
+                        ConnectMs = connectSw.ElapsedMilliseconds,
+                        ExecMs = execSw.ElapsedMilliseconds,
+                        Error = "Daemon closed pipe without returning a response."
+                    };
+                }
+
+                var parsed = CliDaemonResponse.FromJson(line);
+                if (parsed == null)
+                {
+                    return new CliDaemonSendResult
+                    {
+                        Status = CliDaemonSendStatus.Error,
+                        Dispatched = dispatched,
+                        RequestId = req.RequestId,
+                        OpStatus = "unknown",
+                        ConnectMs = connectSw.ElapsedMilliseconds,
+                        ExecMs = execSw.ElapsedMilliseconds,
+                        Error = "Failed to parse daemon response JSON."
+                    };
+                }
+
+                return new CliDaemonSendResult
+                {
+                    Status = CliDaemonSendStatus.Completed,
+                    Dispatched = true,
+                    RequestId = !string.IsNullOrWhiteSpace(parsed.RequestId) ? parsed.RequestId : req.RequestId,
+                    OpStatus = !string.IsNullOrWhiteSpace(parsed.OpStatus) ? parsed.OpStatus : "completed",
+                    ConnectMs = connectSw.ElapsedMilliseconds,
+                    QueueMs = parsed.QueueMs,
+                    ExecMs = parsed.ExecMs >= 0 ? parsed.ExecMs : execSw.ElapsedMilliseconds,
+                    Response = parsed
+                };
+            }
+            catch (Exception ex)
+            {
+                connectSw.Stop();
+                execSw.Stop();
+                if (timedOut)
+                {
+                    var probedStatus = ProbeRequestOpStatus(trimmedPipe, req.RequestId, 150);
+                    return new CliDaemonSendResult
+                    {
+                        Status = CliDaemonSendStatus.ExecTimeout,
+                        Dispatched = true,
+                        RequestId = req.RequestId,
+                        OpStatus = probedStatus,
+                        ConnectMs = connectSw.ElapsedMilliseconds,
+                        ExecMs = execSw.ElapsedMilliseconds,
+                        Error = "Daemon execution deadline (" + execTimeoutMs + " ms) expired after request was dispatched. Do not auto-retry; query cli_daemon status with requestId."
+                    };
+                }
+                return new CliDaemonSendResult
+                {
+                    Status = dispatched ? CliDaemonSendStatus.Error : CliDaemonSendStatus.NotAvailable,
+                    Dispatched = dispatched,
+                    RequestId = req.RequestId,
+                    OpStatus = dispatched ? "unknown" : null,
+                    ConnectMs = connectSw.ElapsedMilliseconds,
+                    ExecMs = execSw.ElapsedMilliseconds,
+                    Error = ex.Message
+                };
+            }
+        }
+
+        private static string ProbeRequestOpStatus(string pipeName, string requestId, int probeTimeoutMs)
+        {
+            if (string.IsNullOrWhiteSpace(requestId)) return "running";
+            try
+            {
+                var statusReq = new CliDaemonRequest
+                {
+                    Version = CliDaemon.ProtocolVersion,
+                    Op = "status",
+                    RequestId = requestId
+                };
+#if NETFRAMEWORK
+                var clientOptions = PipeOptions.Asynchronous;
+#else
+                var clientOptions = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+#endif
+                using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, clientOptions))
+                {
+                    client.Connect(probeTimeoutMs);
+                    using (var writer = new StreamWriter(client, CliDaemon.Utf8NoBom, 4096, true) { AutoFlush = true, NewLine = "\n" })
+                    using (var reader = new StreamReader(client, CliDaemon.Utf8NoBom, false, 4096, true))
+                    {
+                        writer.WriteLine(statusReq.ToJson());
+                        var readTask = reader.ReadLineAsync();
+                        if (readTask.Wait(probeTimeoutMs))
+                        {
+                            var line = readTask.GetAwaiter().GetResult();
+                            if (!string.IsNullOrWhiteSpace(line))
+                            {
+                                var resp = CliDaemonResponse.FromJson(line);
+                                if (resp != null && !string.IsNullOrWhiteSpace(resp.OpStatus))
+                                    return resp.OpStatus;
+                            }
+                        }
                     }
                 }
             }
-            catch
-            {
-                resp = null;
-                return false;
-            }
+            catch { }
+            return "running";
         }
 
         /// <summary>
@@ -1138,20 +1620,65 @@ namespace Start.Cli.Kit
             string workingDirectory = null,
             IDictionary<string, string> spawnEnv = null)
         {
-            if (TrySend(pipeName, req, connectTimeoutMs, out resp))
-                return true;
+            var startRes = EnsureStartedAndSendDetailed(
+                pipeName, workerExePath, daemonServeArgs, req,
+                startupTimeoutMs, connectTimeoutMs, 0, 0,
+                workingDirectory, spawnEnv);
+            resp = startRes.SendResult != null ? startRes.SendResult.Response : null;
+            return startRes.SendResult != null && startRes.SendResult.Status == CliDaemonSendStatus.Completed && resp != null;
+        }
 
-            resp = null;
+        /// <summary>
+        /// Detailed variant of <see cref="EnsureStartedAndSend"/> that detects immediate non-zero worker exits
+        /// (incompatible <c>--daemon-serve</c>) without waiting the full startup timeout, and preserves
+        /// <see cref="CliDaemonSendResult.Dispatched"/> on execution timeouts.
+        /// </summary>
+        public static CliDaemonStartResult EnsureStartedAndSendDetailed(
+            string pipeName,
+            string workerExePath,
+            string daemonServeArgs,
+            CliDaemonRequest req,
+            int startupTimeoutMs,
+            int connectTimeoutMs,
+            int queueTimeoutMs = 0,
+            int execTimeoutMs = 0,
+            string workingDirectory = null,
+            IDictionary<string, string> spawnEnv = null)
+        {
+            var existing = TrySendDetailed(pipeName, req, connectTimeoutMs, queueTimeoutMs, execTimeoutMs);
+            if (existing.Status == CliDaemonSendStatus.Completed || existing.Dispatched)
+            {
+                return new CliDaemonStartResult
+                {
+                    Started = existing.Status == CliDaemonSendStatus.Completed,
+                    SendResult = existing
+                };
+            }
+
             if (string.IsNullOrWhiteSpace(workerExePath) || !File.Exists(workerExePath))
-                return false;
+            {
+                return new CliDaemonStartResult
+                {
+                    Started = false,
+                    FallbackReason = "worker-exe-not-found"
+                };
+            }
 
             var maxWaitMs = startupTimeoutMs > 0 ? startupTimeoutMs : CliDaemon.DefaultStartupTimeoutMs;
+            IntPtr hProc = IntPtr.Zero;
             try
             {
                 var serveArgs = string.IsNullOrWhiteSpace(daemonServeArgs) ? "--daemon-serve" : daemonServeArgs;
-                var pid = CliDaemon.StartDetached(workerExePath, serveArgs, workingDirectory, spawnEnv);
+                int pid;
+                hProc = CliDaemon.StartDetachedWithHandle(workerExePath, serveArgs, out pid, workingDirectory, spawnEnv);
                 if (pid <= 0)
-                    return false;
+                {
+                    return new CliDaemonStartResult
+                    {
+                        Started = false,
+                        FallbackReason = "daemon-spawn-failed"
+                    };
+                }
 
                 var sw = Stopwatch.StartNew();
                 var delayMs = 10;
@@ -1159,14 +1686,51 @@ namespace Start.Cli.Kit
                 {
                     if (IsPipeAvailable(pipeName))
                     {
-                        if (TrySend(pipeName, req, connectTimeoutMs, out resp))
-                            return true;
+                        var sent = TrySendDetailed(pipeName, req, connectTimeoutMs, queueTimeoutMs, execTimeoutMs);
+                        if (sent.Status == CliDaemonSendStatus.Completed || sent.Dispatched)
+                        {
+                            return new CliDaemonStartResult
+                            {
+                                Started = true,
+                                SpawnedPid = pid,
+                                SendResult = sent
+                            };
+                        }
                     }
 
-                    if (!IsPidRunning(pid))
+                    int earlyCode;
+                    var exited = CliDaemon.TryGetProcessExitCode(hProc, out earlyCode);
+                    if (!exited && hProc == IntPtr.Zero && !IsPidRunning(pid))
+                    {
+                        exited = true;
+                        earlyCode = 1;
+                    }
+
+                    if (exited)
                     {
                         // Another worker may have bound the pipe before this spawned process exited.
-                        return TrySend(pipeName, req, connectTimeoutMs, out resp);
+                        var raceSent = TrySendDetailed(pipeName, req, connectTimeoutMs, queueTimeoutMs, execTimeoutMs);
+                        if (raceSent.Status == CliDaemonSendStatus.Completed || raceSent.Dispatched)
+                        {
+                            return new CliDaemonStartResult
+                            {
+                                Started = true,
+                                SpawnedPid = pid,
+                                SendResult = raceSent
+                            };
+                        }
+
+                        return new CliDaemonStartResult
+                        {
+                            Started = false,
+                            SpawnedPid = pid,
+                            ExitedEarly = true,
+                            EarlyExitCode = earlyCode,
+                            IncompatibleDaemonServe = earlyCode != 0,
+                            FallbackReason = earlyCode != 0
+                                ? "daemon-serve-incompatible-exit-" + earlyCode.ToString(CultureInfo.InvariantCulture)
+                                : "daemon-serve-exited-0"
+                        };
                     }
 
                     var remaining = (int)(maxWaitMs - sw.ElapsedMilliseconds);
@@ -1175,14 +1739,28 @@ namespace Start.Cli.Kit
                     if (delayMs < 100)
                         delayMs = Math.Min(100, delayMs * 2);
                 }
-            }
-            catch
-            {
-                resp = null;
-                return false;
-            }
 
-            return TrySend(pipeName, req, connectTimeoutMs, out resp);
+                var finalSent = TrySendDetailed(pipeName, req, connectTimeoutMs, queueTimeoutMs, execTimeoutMs);
+                return new CliDaemonStartResult
+                {
+                    Started = finalSent.Status == CliDaemonSendStatus.Completed,
+                    SpawnedPid = pid,
+                    FallbackReason = finalSent.Status == CliDaemonSendStatus.Completed ? null : "daemon-startup-timeout",
+                    SendResult = finalSent
+                };
+            }
+            catch (Exception ex)
+            {
+                return new CliDaemonStartResult
+                {
+                    Started = false,
+                    FallbackReason = "daemon-start-exception: " + ex.Message
+                };
+            }
+            finally
+            {
+                CliDaemon.CloseProcessHandle(hProc);
+            }
         }
 
         private static bool IsPidRunning(int pid)

@@ -41,12 +41,16 @@ namespace Start.Cli
                 case "install": return await HubCommands.InstallAsync(env, rest).ConfigureAwait(false);
                 case "trial":   return await HubCommands.TrialAsync(env, rest).ConfigureAwait(false);
                 case "license": return await HubCommands.LicenseAsync(env, rest).ConfigureAwait(false);
-                case "update":  return HubCommands.Update(env, rest);
+                case "update":  return await HubCommands.UpdateAsync(env, rest).ConfigureAwait(false);
+                case "bench":   return await HubCommands.BenchAsync(env, rest).ConfigureAwait(false);
                 case "doctor":  return HubCommands.Doctor(env, rest);
                 case "skills":  return await HubCommands.SkillsAsync(env, rest).ConfigureAwait(false);
                 case "proj":    return HubCommands.Proj(env, rest);
                 case "audit":   return HubCommands.Audit(env, rest);
                 case "fat":     return HubCommands.Fat(env, rest);
+                case "profile": return HubCommands.Profile(env, rest);
+                case "trace":   return HubCommands.Trace(env, rest);
+                case "feedback": return await HubCommands.FeedbackAsync(env, rest).ConfigureAwait(false);
                 case "version":
                 case "--version":
                 case "-v":      return HubCommands.Version();

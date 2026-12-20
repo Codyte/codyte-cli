@@ -38,12 +38,23 @@ namespace Start.Cli.Tests
             await RunAsync("Trial_LoopbackRfc8252_AcceptsValidState_RejectsWrongState", TestTrialLoopbackAsync);
             await RunAsync("License_FileAndPickup_DryRunAndApply_AndNegativeGuards", TestLicenseFileAndPickupAsync);
             await RunAsync("Skills_InstallAndSync_NonDestructive", TestSkillsInstallAndSyncAsync);
+            await RunAsync("Install_Apply_AutoSyncsSkillAndRules_AndRespectsNoSkillSync", TestInstallAutoSkillSyncAsync);
+            await RunAsync("SkillsSync_SyncsCodyteAndInstalledProducts_Across5CanonicalHosts", TestSkillsSyncCanonical5HostsAsync);
+            await RunAsync("TempGuard_BlocksWritingToRealUserProfileFromTempProductDir", TestTempSandboxGuardAsync);
             await RunAsync("Proj_NotInstalled_ReturnsActionableNext", TestProjNotInstalledAsync);
             await RunAsync("Doctor_ReportsInstalledAndLicensedState", TestDoctorAsync);
             await RunAsync("Mcp_Initialize_Ping_ToolsList", TestMcpProtocolAsync);
             await RunAsync("Mcp_CliDetect_InProcess", TestMcpCliDetectAsync);
             await RunAsync("Mcp_CliDaemon_And_CliRun_PipeRtt", TestMcpCliDaemonAndRunPipeAsync);
             await RunAsync("Mcp_CliBatch_ProportionalBudget_And_Spill", TestMcpCliBatchProportionalAsync);
+            await RunAsync("A3_Utf8SubprocessIo_PreservesAccents", TestUtf8SubprocessIoAsync);
+            await RunAsync("A1_AssemblyVersion_WorkerMajor_And_FailFastIncompatibleDaemon", TestA1AssemblyVersionAndWorkerDiagnosticsAsync);
+            await RunAsync("A2_DaemonExecDeadline_NoRetry_StatusQuery_And_Recovery", TestA2DaemonExecDeadlineNoRetryAndRecoveryAsync);
+            await RunAsync("A5_Bench_ShimVsDaemon_StatsAndParity", TestA5BenchShimVsDaemonAsync);
+            await RunAsync("PathSafety_And_UniversalUpdateAll_PreservesLicAndPath", TestPathSafetyAndUniversalUpdateAsync);
+            await RunAsync("Profile_InitShowValidate_And_McpReadOnlyEnforcement", TestProfileAndMcpReadOnlyGuardAsync);
+            await RunAsync("Trace_MockedProjAndTia_CombinesChainAndDetectsBrokenLinks", TestTraceMockedProjAndTiaAsync);
+            await RunAsync("Feedback_Apply_RedactsUserAndProjectPaths", TestFeedbackRedactionAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -74,7 +85,7 @@ namespace Start.Cli.Tests
             var localRoot = Path.Combine(Path.GetTempPath(), "start-cli-test-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             root = localRoot;
             Directory.CreateDirectory(localRoot);
-            Directory.CreateDirectory(Path.Combine(localRoot, "profile", ".gemini"));
+            Directory.CreateDirectory(Path.Combine(localRoot, "profile", ".gemini", "config"));
             Directory.CreateDirectory(Path.Combine(localRoot, "profile", ".claude"));
             return new HubEnvironment
             {
@@ -121,7 +132,7 @@ namespace Start.Cli.Tests
             var bytes = Encoding.UTF8.GetByteCount(json);
             Assert(bytes <= CliOutputGuard.AntigravityMaxBytes, "help --json <= 9500 B, got " + bytes);
 
-            var verbs = new[] { "detect", "install", "trial", "license", "update", "doctor", "skills", "proj", "audit", "fat", "mcp", "version", "help" };
+            var verbs = new[] { "detect", "install", "trial", "license", "update", "bench", "doctor", "skills", "proj", "audit", "fat", "profile", "trace", "feedback", "mcp", "version", "help" };
             foreach (var v in verbs)
             {
                 var sc = HubCommands.Help(new[] { v, "--schema" });
@@ -349,9 +360,10 @@ namespace Start.Cli.Tests
                 Assert(File.Exists(Path.Combine(env.UserProfileDir, ".claude", "skills", "navindex", "SKILL.md")), "navindex installed for claude");
                 Assert(File.Exists(Path.Combine(env.UserProfileDir, ".claude", "skills", "handoff", "SKILL.md")), "handoff installed for claude");
 
-                // Sync installed product SKILL.md
+                // Sync installed product SKILL.md (requires binary present)
                 var projDir = Path.Combine(env.InstallRoot, "proj-cli");
                 Directory.CreateDirectory(projDir);
+                File.WriteAllText(Path.Combine(projDir, "proj.cmd"), "@echo off\r\n");
                 File.WriteAllText(Path.Combine(projDir, "SKILL.md"), "# Proj Skill\n");
 
                 var sync = await HubCommands.SkillsAsync(env, new[] { "sync", "--apply" });
@@ -359,6 +371,201 @@ namespace Start.Cli.Tests
                 Assert(File.Exists(Path.Combine(env.UserProfileDir, ".claude", "skills", "proj", "SKILL.md")), "proj skill synced");
             }
             finally { Cleanup(root); }
+        }
+
+        private static async Task TestInstallAutoSkillSyncAsync()
+        {
+            var goodZip = MakeZip(("proj.cmd", "@echo off\r\necho {\"ok\":true}\r\n"), ("SKILL.md", "# Proj Skill\n"));
+            var goodSha = HubCommands.ComputeSha256Hex(goodZip);
+            var noBinZip = MakeZip(("SKILL.md", "# No Binary\n"));
+            var noBinSha = HubCommands.ComputeSha256Hex(noBinZip);
+
+            var serveNoBin = false;
+            var handler = new MockHttpHandler(req =>
+            {
+                var zip = serveNoBin ? noBinZip : goodZip;
+                var sha = serveNoBin ? noBinSha : goodSha;
+                if (req.RequestUri.AbsolutePath.EndsWith("/latest.json"))
+                {
+                    var body = JsonSerializer.Serialize(new { version = "1.2.3", sha256 = sha });
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+                }
+                if (req.RequestUri.AbsolutePath.EndsWith("/pacote.zip"))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(zip) };
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            // 1. Auto-sync enabled (default)
+            var env = CreateSandbox(out var root, handler);
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(env.UserProfileDir, ".cursor"));
+                var res = await HubCommands.InstallAsync(env, new[] { "proj", "--apply" });
+                Assert(res.ExitCode == 0, "install proj --apply exit 0");
+                var json = HubCommands.Serialize(res.Payload);
+                Assert(json.Contains("\"skillSync\""), "install payload includes skillSync summary");
+                Assert(File.Exists(Path.Combine(env.UserProfileDir, ".claude", "skills", "proj", "SKILL.md")), "claude skill synced");
+                Assert(File.Exists(Path.Combine(env.UserProfileDir, ".gemini", "config", "skills", "proj", "SKILL.md")), "antigravity skill synced");
+                Assert(File.Exists(Path.Combine(env.UserProfileDir, ".gemini", "skills", "proj", "SKILL.md")), "gemini-cli skill synced");
+                Assert(File.Exists(Path.Combine(env.UserProfileDir, ".cursor", "skills", "proj", "SKILL.md")), "cursor skill synced");
+
+                var agyRule = Path.Combine(env.UserProfileDir, ".gemini", "config", "rules", "proj-cli.md");
+                var claudeRule = Path.Combine(env.UserProfileDir, ".claude", "rules", "proj-cli.md");
+                var cursorRule = Path.Combine(env.UserProfileDir, ".cursor", "rules", "proj-cli.mdc");
+                Assert(File.Exists(agyRule), "antigravity rule created");
+                Assert(File.Exists(claudeRule), "claude rule created");
+                Assert(File.Exists(cursorRule), "cursor .mdc rule created");
+                Assert(!Directory.Exists(Path.Combine(env.UserProfileDir, ".gemini", "rules")), "gemini-cli must not create rules");
+
+                var agyText = File.ReadAllText(agyRule, Encoding.UTF8);
+                Assert(agyText.Contains("<!-- AUTO-MANAGED BY PROJ-CLI INSTALLER -->"), "antigravity rule marker");
+                Assert(agyText.Contains("9.5 KB"), "antigravity rule has 9.5 KB cap");
+
+                var claudeText = File.ReadAllText(claudeRule, Encoding.UTF8);
+                Assert(claudeText.Contains("25 KB"), "claude rule has 25 KB cap");
+
+                var cursorText = File.ReadAllText(cursorRule, Encoding.UTF8);
+                Assert(cursorText.StartsWith("---\n") && cursorText.Contains("alwaysApply: false"), "cursor .mdc frontmatter");
+            }
+            finally { Cleanup(root); }
+
+            // 2. --no-skill-sync opts out
+            var envOptOut = CreateSandbox(out var rootOptOut, handler);
+            try
+            {
+                var res = await HubCommands.InstallAsync(envOptOut, new[] { "proj", "--apply", "--no-skill-sync" });
+                Assert(res.ExitCode == 0, "install --no-skill-sync exit 0");
+                var json = HubCommands.Serialize(res.Payload);
+                Assert(json.Contains("\"no-skill-sync\""), "reports no-skill-sync skip");
+                Assert(!File.Exists(Path.Combine(envOptOut.UserProfileDir, ".claude", "skills", "proj", "SKILL.md")), "no-skill-sync must not wire skill");
+                Assert(!File.Exists(Path.Combine(envOptOut.UserProfileDir, ".claude", "rules", "proj-cli.md")), "no-skill-sync must not wire rule");
+            }
+            finally { Cleanup(rootOptOut); }
+
+            // 3. Package without binary must NOT register skill/rule
+            serveNoBin = true;
+            var envNoBin = CreateSandbox(out var rootNoBin, handler);
+            try
+            {
+                var res = await HubCommands.InstallAsync(envNoBin, new[] { "proj", "--apply" });
+                Assert(res.ExitCode == 0, "install without binary exits 0");
+                var json = HubCommands.Serialize(res.Payload);
+                Assert(json.Contains("\"binary-not-installed\""), "reports binary-not-installed skip");
+                Assert(!File.Exists(Path.Combine(envNoBin.UserProfileDir, ".claude", "skills", "proj", "SKILL.md")), "must not register skill without binary");
+                Assert(!File.Exists(Path.Combine(envNoBin.UserProfileDir, ".claude", "rules", "proj-cli.md")), "must not register rule without binary");
+            }
+            finally { Cleanup(rootNoBin); }
+        }
+
+        private static async Task TestSkillsSyncCanonical5HostsAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var customCodexHome = Path.Combine(root, "custom-codex-home");
+                Directory.CreateDirectory(customCodexHome);
+                Directory.CreateDirectory(Path.Combine(env.UserProfileDir, ".cursor"));
+                env.GetEnv = k =>
+                {
+                    if (k == "CODEX_HOME") return customCodexHome;
+                    if (k == "PATH") return Path.Combine(root, "bin");
+                    return null;
+                };
+
+                // Install codyte itself + installed proj + uninstalled cad (SKILL.md only, no binary)
+                var hubDir = Path.Combine(env.InstallRoot, "codyte-cli");
+                Directory.CreateDirectory(hubDir);
+                File.WriteAllText(Path.Combine(hubDir, "SKILL.md"), "# Codyte Hub Skill\n");
+
+                var projDir = Path.Combine(env.InstallRoot, "proj-cli");
+                Directory.CreateDirectory(projDir);
+                File.WriteAllText(Path.Combine(projDir, "proj.cmd"), "@echo off\r\n");
+                File.WriteAllText(Path.Combine(projDir, "SKILL.md"), "# Proj Skill\n");
+
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                Directory.CreateDirectory(cadDir);
+                File.WriteAllText(Path.Combine(cadDir, "SKILL.md"), "# AutoCAD Skill (no binary)\n");
+
+                // Dry-run must not write anything
+                var dry = await HubCommands.SkillsAsync(env, new[] { "sync" });
+                Assert(dry.ExitCode == 0, "skills sync dry-run exit 0");
+                Assert(!File.Exists(Path.Combine(env.UserProfileDir, ".claude", "rules", "codyte-cli.md")), "dry-run must not write codyte rule");
+                Assert(!File.Exists(Path.Combine(customCodexHome, "rules", "proj-cli.md")), "dry-run must not write codex rule");
+
+                // Apply syncs codyte + proj across all 5 canonical hosts, skips cad (no binary)
+                var apply = await HubCommands.SkillsAsync(env, new[] { "sync", "--apply" });
+                Assert(apply.ExitCode == 0, "skills sync --apply exit 0");
+                var json = HubCommands.Serialize(apply.Payload);
+                Assert(Encoding.UTF8.GetByteCount(json) <= CliOutputGuard.AntigravityMaxBytes, "skills sync output <= 9.5 KB");
+
+                // Codyte synced to all 5 hosts
+                Assert(File.Exists(Path.Combine(env.UserProfileDir, ".claude", "skills", "codyte-cli", "SKILL.md")), "codyte skill in claude");
+                Assert(File.Exists(Path.Combine(customCodexHome, "skills", "codyte-cli", "SKILL.md")), "codyte skill in codex (CODEX_HOME)");
+                Assert(File.Exists(Path.Combine(env.UserProfileDir, ".gemini", "config", "skills", "codyte-cli", "SKILL.md")), "codyte skill in antigravity");
+                Assert(File.Exists(Path.Combine(env.UserProfileDir, ".gemini", "skills", "codyte-cli", "SKILL.md")), "codyte skill in gemini-cli");
+                Assert(File.Exists(Path.Combine(env.UserProfileDir, ".cursor", "skills", "codyte-cli", "SKILL.md")), "codyte skill in cursor");
+
+                // Codyte rules in 4 rule-supporting hosts (not gemini-cli)
+                Assert(File.ReadAllText(Path.Combine(env.UserProfileDir, ".claude", "rules", "codyte-cli.md")).Contains("<!-- AUTO-MANAGED BY CODYTE-CLI INSTALLER -->"), "codyte claude rule");
+                Assert(File.ReadAllText(Path.Combine(customCodexHome, "rules", "codyte-cli.md")).Contains("codyte detect"), "codyte codex rule");
+                Assert(File.ReadAllText(Path.Combine(env.UserProfileDir, ".gemini", "config", "rules", "codyte-cli.md")).Contains("9.5 KB"), "codyte antigravity rule");
+                var cursorCodyteRule = File.ReadAllText(Path.Combine(env.UserProfileDir, ".cursor", "rules", "codyte-cli.mdc"));
+                Assert(cursorCodyteRule.Contains("alwaysApply: false") && cursorCodyteRule.Contains("<!-- AUTO-MANAGED BY CODYTE-CLI INSTALLER -->"), "codyte cursor .mdc rule");
+                Assert(!Directory.Exists(Path.Combine(env.UserProfileDir, ".gemini", "rules")), "gemini-cli has no rules dir");
+
+                // Proj synced to codex + cursor as well
+                Assert(File.Exists(Path.Combine(customCodexHome, "skills", "proj", "SKILL.md")), "proj skill in codex");
+                Assert(File.Exists(Path.Combine(env.UserProfileDir, ".cursor", "rules", "proj-cli.mdc")), "proj rule in cursor");
+
+                // Uninstalled cad must NOT be synced
+                Assert(!File.Exists(Path.Combine(env.UserProfileDir, ".claude", "skills", "cad", "SKILL.md")), "uninstalled cad skill must not sync");
+                Assert(!File.Exists(Path.Combine(env.UserProfileDir, ".claude", "rules", "autocad-cli.md")), "uninstalled cad rule must not sync");
+
+                // Idempotent second run reports present + up-to-date
+                var second = await HubCommands.SkillsAsync(env, new[] { "sync", "--apply", "--host", "claude" });
+                Assert(second.ExitCode == 0, "second sync exit 0");
+                var secondJson = HubCommands.Serialize(second.Payload);
+                Assert(secondJson.Contains("\"skill\":\"present\"") && secondJson.Contains("\"rule\":\"up-to-date\""), "idempotent sync reports present + up-to-date");
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static Task TestTempSandboxGuardAsync()
+        {
+            var tempRoot = Path.Combine(Path.GetTempPath(), "codyte-temp-guard-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            var tempProd = Path.Combine(tempRoot, "proj-cli");
+            Directory.CreateDirectory(tempProd);
+            File.WriteAllText(Path.Combine(tempProd, "SKILL.md"), "# Temp Proj\n");
+
+            try
+            {
+                // Real user profile (outside %TEMP%) must be protected when productDir is inside %TEMP%
+                var realProfileEnv = new HubEnvironment
+                {
+                    InstallRoot = tempRoot,
+                    LocalBinDir = Path.Combine(tempRoot, "bin"),
+                    UserProfileDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    ScratchDir = Path.Combine(tempRoot, "scratch"),
+                    GetEnv = _ => null
+                };
+                Assert(HubCommands.ShouldBlockTempSync(tempProd, realProfileEnv), "temp product dir with real UserProfileDir must be blocked");
+                var blocked = HubCommands.SyncProductToAgentHosts(realProfileEnv, Catalog.FindProduct("proj"), tempProd, apply: true, hostFilter: null);
+                Assert(blocked.Count == 1 && blocked[0].Host == "all" && blocked[0].Skill == "skipped-temp" && blocked[0].Rule == "skipped-temp",
+                    "SyncProductToAgentHosts must return skipped-temp without writing to real profile");
+
+                // Isolated test sandbox (UserProfileDir also inside %TEMP%) must be allowed
+                var sandboxEnv = CreateSandbox(out var sandboxRoot);
+                try
+                {
+                    Assert(!HubCommands.ShouldBlockTempSync(tempProd, sandboxEnv), "temp product dir with temp UserProfileDir must be allowed");
+                }
+                finally { Cleanup(sandboxRoot); }
+            }
+            finally { Cleanup(tempRoot); }
+
+            return Task.CompletedTask;
         }
 
         private static Task TestProjNotInstalledAsync()
@@ -633,6 +840,629 @@ namespace Start.Cli.Tests
                         Assert(outText.Contains("line-0000:") && outText.Contains("line-0399:"), "head + tail lines preserved");
                     }
                 }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static Task TestUtf8SubprocessIoAsync()
+        {
+            // A3: Verify HubEnvironment.DefaultRunProcess decodes UTF-8 stdout without U+FFFD
+            var sample = "Documentação técnica: ação, revisão, elétrico";
+            var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(sample));
+            var psCmd = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); " +
+                        "[Console]::Write([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + b64 + "')))";
+            var res = HubEnvironment.DefaultRunProcess("pwsh", new[] { "-NoProfile", "-Command", psCmd }, null);
+            Assert(res.ExitCode == 0, "pwsh utf8 helper exit 0, stderr: " + res.StdErr);
+            Assert(!res.StdOut.Contains('\uFFFD'), "stdout must not contain U+FFFD, got: " + res.StdOut);
+            Assert(res.StdOut.Contains("Documentação") && res.StdOut.Contains("ação") && res.StdOut.Contains("elétrico"),
+                "stdout must preserve PT-BR UTF-8 accents, got: " + res.StdOut);
+            return Task.CompletedTask;
+        }
+
+        private static async Task TestA1AssemblyVersionAndWorkerDiagnosticsAsync()
+        {
+            // 1. Assembly version (0.3.0, not hardcoded 0.1.0)
+            Assert(Catalog.HubVersion == "0.3.0", "HubVersion must match csproj 0.3.0, got " + Catalog.HubVersion);
+            var verOut = HubCommands.Version();
+            var verJson = HubCommands.Serialize(verOut.Payload);
+            Assert(verJson.Contains("\"version\":\"0.3.0\""), "codyte version must report 0.3.0");
+
+            var env = CreateSandbox(out var root);
+            try
+            {
+                // MCP initialize handshake reports 0.3.0
+                var initResp = await McpServer.HandleLineAsync(env,
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}");
+                using (var doc = JsonDocument.Parse(initResp))
+                {
+                    var v = doc.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("version").GetString();
+                    Assert(v == "0.3.0", "MCP serverInfo.version must be 0.3.0, got " + v);
+                }
+
+                // 2. Auto-detect single installed TIA Portal major (V19)
+                Directory.CreateDirectory(Path.Combine(root, "pf", "Siemens", "Automation", "Portal V19"));
+                var detectedMajor = McpServer.ResolveWorkerMajor(env, "tia");
+                Assert(detectedMajor == 19, "ResolveWorkerMajor must detect V19 when only V19 installed, got " + detectedMajor);
+
+                // 3. Fail-fast when spawned daemon worker exits immediately with non-zero code (incompatible --daemon-serve)
+                var tiaDir = Path.Combine(env.InstallRoot, "tia-portal-cli");
+                Directory.CreateDirectory(tiaDir);
+                var fakeWorkerCmd = Path.Combine(tiaDir, "tia.cmd");
+                File.WriteAllText(fakeWorkerCmd, "@echo off\r\nexit /b 2\r\n", Encoding.ASCII);
+
+                var pipeName = "start-cli-test-incompat-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                env.GetEnv = k =>
+                {
+                    if (k == "START_CLI_PIPE_TIA") return pipeName;
+                    return null;
+                };
+
+                var sw = Stopwatch.StartNew();
+                var startLine = await McpServer.HandleLineAsync(env,
+                    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_daemon\",\"arguments\":{\"cli\":\"tia\",\"action\":\"start\"}}}");
+                sw.Stop();
+
+                Assert(sw.ElapsedMilliseconds < 2500, "Incompatible --daemon-serve must fail fast (< 2500ms), took " + sw.ElapsedMilliseconds + "ms");
+                using (var doc = JsonDocument.Parse(startLine))
+                {
+                    var res = doc.RootElement.GetProperty("result");
+                    Assert(res.GetProperty("isError").GetBoolean(), "incompatible daemon start must be error");
+                    var text = res.GetProperty("content")[0].GetProperty("text").GetString();
+                    using (var p = JsonDocument.Parse(text))
+                    {
+                        Assert(!p.RootElement.GetProperty("ok").GetBoolean(), "ok=false");
+                        Assert(p.RootElement.GetProperty("incompatibleDaemonServe").GetBoolean(), "incompatibleDaemonServe=true");
+                        Assert(p.RootElement.GetProperty("earlyExitCode").GetInt32() == 2, "earlyExitCode=2");
+                        Assert(p.RootElement.GetProperty("workerMajor").GetInt32() == 19, "workerMajor=19 reported");
+                        Assert(!p.RootElement.GetProperty("runtimeCompatible").GetBoolean(), "runtimeCompatible=false");
+                    }
+                }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestA2DaemonExecDeadlineNoRetryAndRecoveryAsync()
+        {
+            var env = CreateSandbox(out var root);
+            var pipeName = "start-cli-test-a2-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            var fallbackCalls = 0;
+
+            var tiaDir = Path.Combine(env.InstallRoot, "tia-portal-cli");
+            Directory.CreateDirectory(tiaDir);
+            File.WriteAllText(Path.Combine(tiaDir, "tia.cmd"), "@echo off\r\n", Encoding.ASCII);
+
+            env.GetEnv = k => k == "START_CLI_PIPE_TIA" ? pipeName : null;
+            env.RunProcess = (exe, a, wd) =>
+            {
+                Interlocked.Increment(ref fallbackCalls);
+                return new ProcessResult { ExitCode = 0, StdOut = "{\"fallback\":true}" };
+            };
+
+            try
+            {
+                using (var server = new CliDaemonServer(
+                    pipeName,
+                    req =>
+                    {
+                        if (req.Args != null && req.Args.Length > 0 && req.Args[0] == "slow")
+                        {
+                            Thread.Sleep(400);
+                            return new CliDaemonResponse { Ok = true, ExitCode = 0, Stdout = "{\"done\":\"slow\"}" };
+                        }
+                        return new CliDaemonResponse
+                        {
+                            Ok = true,
+                            ExitCode = 0,
+                            Stdout = "{\"done\":\"fast\"}",
+                            Extra = new Dictionary<string, object> { { "workerMajor", 19 }, { "runtimeCompatible", true } }
+                        };
+                    },
+                    idleTimeoutMs: 15000))
+                {
+                    server.Start();
+
+                    // 1. Short execTimeoutMs=80 on 400ms slow op -> returns timeout with requestId, opStatus="running", NO fallback!
+                    var sw = Stopwatch.StartNew();
+                    var timeoutLine = await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_run\",\"arguments\":{\"cli\":\"tia\",\"args\":[\"slow\"],\"execTimeoutMs\":80,\"connectTimeoutMs\":500}}}");
+                    sw.Stop();
+
+                    string reqId;
+                    using (var doc = JsonDocument.Parse(timeoutLine))
+                    {
+                        var res = doc.RootElement.GetProperty("result");
+                        Assert(res.GetProperty("isError").GetBoolean(), "exec timeout returns isError=true");
+                        var text = res.GetProperty("content")[0].GetProperty("text").GetString();
+                        using (var p = JsonDocument.Parse(text))
+                        {
+                            Assert(!p.RootElement.GetProperty("ok").GetBoolean(), "ok=false on timeout");
+                            Assert(p.RootElement.GetProperty("exitCode").GetInt32() == 124, "exitCode=124 on timeout");
+                            Assert(p.RootElement.GetProperty("timedOut").GetBoolean(), "timedOut=true");
+                            Assert(p.RootElement.GetProperty("transport").GetString() == "daemon", "transport=daemon");
+                            reqId = p.RootElement.GetProperty("requestId").GetString();
+                            Assert(!string.IsNullOrWhiteSpace(reqId), "requestId returned");
+                            var opSt = p.RootElement.GetProperty("opStatus").GetString();
+                            Assert(opSt == "running" || opSt == "queued", "opStatus is running/queued, got " + opSt);
+                        }
+                    }
+                    Assert(fallbackCalls == 0, "CRITICAL: must NEVER auto-retry or fall back to standalone process after daemon dispatch");
+
+                    // 2. Non-blocking status query while slow op is still running
+                    var midStatusLine = await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_daemon\",\"arguments\":{\"cli\":\"tia\",\"action\":\"status\",\"requestId\":\"" + reqId + "\"}}}");
+                    using (var doc = JsonDocument.Parse(midStatusLine))
+                    {
+                        var text = doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+                        using (var p = JsonDocument.Parse(text))
+                        {
+                            Assert(p.RootElement.GetProperty("running").GetBoolean(), "daemon still running");
+                            var opSt = p.RootElement.GetProperty("opStatus").GetString();
+                            Assert(opSt == "running" || opSt == "completed", "status query returned valid opStatus: " + opSt);
+                        }
+                    }
+
+                    // 3. Wait for slow op to finish, verify status="completed" and worker recovery on next call
+                    Thread.Sleep(450);
+                    var doneStatusLine = await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_daemon\",\"arguments\":{\"cli\":\"tia\",\"action\":\"status\",\"requestId\":\"" + reqId + "\"}}}");
+                    int firstPid;
+                    using (var doc = JsonDocument.Parse(doneStatusLine))
+                    {
+                        var text = doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+                        using (var p = JsonDocument.Parse(text))
+                        {
+                            Assert(p.RootElement.GetProperty("opStatus").GetString() == "completed", "opStatus eventually completed");
+                            firstPid = p.RootElement.GetProperty("daemonPid").GetInt32();
+                        }
+                    }
+
+                    var fastLine = await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_run\",\"arguments\":{\"cli\":\"tia\",\"args\":[\"fast\"]}}}");
+                    using (var doc = JsonDocument.Parse(fastLine))
+                    {
+                        var text = doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+                        using (var p = JsonDocument.Parse(text))
+                        {
+                            Assert(p.RootElement.GetProperty("ok").GetBoolean(), "subsequent fast call succeeded");
+                            Assert(p.RootElement.GetProperty("daemonPid").GetInt32() == firstPid, "same daemon worker recovered and served next call");
+                            Assert(p.RootElement.GetProperty("workerMajor").GetInt32() == 19, "workerMajor=19 echoed from extra");
+                        }
+                    }
+                    Assert(fallbackCalls == 0, "still zero fallback process calls");
+                }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestA5BenchShimVsDaemonAsync()
+        {
+            var env = CreateSandbox(out var root);
+            var pipeName = "start-cli-test-bench-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            try
+            {
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                Directory.CreateDirectory(cadDir);
+                File.WriteAllText(Path.Combine(cadDir, "cad.cmd"), "@echo off\r\n", Encoding.ASCII);
+                env.GetEnv = k => k == "START_CLI_PIPE_CAD" ? pipeName : null;
+
+                // Dry-run
+                var dry = await HubCommands.BenchAsync(env, new[] { "cad", "--runs", "3", "--dry-run" });
+                Assert(dry.ExitCode == 0, "bench dry-run exit 0");
+                Assert(HubCommands.Serialize(dry.Payload).Contains("\"dryRun\":true"), "bench dry-run flag");
+
+                using (var server = new CliDaemonServer(
+                    pipeName,
+                    req => new CliDaemonResponse { Ok = true, ExitCode = 0, Stdout = "{\"ok\":true}" },
+                    idleTimeoutMs: 15000))
+                {
+                    server.Start();
+                    var res = await HubCommands.BenchAsync(env, new[] { "cad", "--runs", "3", "--args", "info", "--compare", "shim,daemon" });
+                    Assert(res.ExitCode == 0, "bench apply exit 0");
+                    var json = HubCommands.Serialize(res.Payload);
+                    Assert(Encoding.UTF8.GetByteCount(json) <= CliOutputGuard.AntigravityMaxBytes, "bench output <= 9.5 KB");
+
+                    using (var doc = JsonDocument.Parse(json))
+                    {
+                        var r = doc.RootElement;
+                        Assert(r.GetProperty("ok").GetBoolean(), "bench ok=true");
+                        Assert(r.GetProperty("parityOk").GetBoolean(), "parityOk=true");
+                        var results = r.GetProperty("results");
+                        var shim = results.GetProperty("shim");
+                        var daemon = results.GetProperty("daemon");
+                        Assert(shim.GetProperty("available").GetBoolean() && shim.GetProperty("samples").GetArrayLength() == 3, "shim 3 samples");
+                        Assert(daemon.GetProperty("available").GetBoolean() && daemon.GetProperty("samples").GetArrayLength() == 3, "daemon 3 samples");
+                        Assert(daemon.GetProperty("samples")[0].TryGetProperty("connectMs", out _), "connectMs present");
+                        Assert(daemon.GetProperty("samples")[0].TryGetProperty("execMs", out _), "execMs present");
+                        Assert(daemon.GetProperty("samples")[0].TryGetProperty("totalMs", out _), "totalMs present");
+                    }
+                }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestPathSafetyAndUniversalUpdateAsync()
+        {
+            var projZip = MakeZip(("proj.cmd", "@echo off\r\necho {\"ok\":true}\r\n"), ("SKILL.md", "# Proj v2\n"));
+            var projSha = HubCommands.ComputeSha256Hex(projZip);
+            var cadZip = MakeZip(("cad.cmd", "@echo off\r\necho {\"ok\":true}\r\n"), ("cad.lic", "SHOULD-NOT-OVERWRITE"), ("SKILL.md", "# CAD v2\n"));
+            var cadSha = HubCommands.ComputeSha256Hex(cadZip);
+            var hubZip = MakeZip(("SKILL.md", "# Codyte v0.3.0\n"));
+            var hubSha = HubCommands.ComputeSha256Hex(hubZip);
+
+            var handler = new MockHttpHandler(req =>
+            {
+                var p = req.RequestUri.AbsolutePath;
+                if (p == "/proj-cli/latest.json")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "2.0.0", sha256 = projSha }), Encoding.UTF8, "application/json") };
+                if (p == "/proj-cli/pacote.zip")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(projZip) };
+                if (p == "/autocad-cli/latest.json")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "2.0.0", sha256 = cadSha }), Encoding.UTF8, "application/json") };
+                if (p == "/autocad-cli/pacote.zip")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(cadZip) };
+                if (p == "/codyte/latest.json")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "0.3.0", sha256 = hubSha }), Encoding.UTF8, "application/json") };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            // 1. PATH safety: EnsureShim must preserve existing native .exe and external managed .cmd
+            var pathEnv = CreateSandbox(out var pathRoot);
+            try
+            {
+                Directory.CreateDirectory(pathEnv.LocalBinDir);
+                var existingTiaExe = Path.Combine(pathEnv.LocalBinDir, "tia.exe");
+                File.WriteAllText(existingTiaExe, "NATIVE-TIA-EXE");
+                var tiaDest = Path.Combine(pathEnv.InstallRoot, "tia-portal-cli");
+                Directory.CreateDirectory(tiaDest);
+                File.WriteAllText(Path.Combine(tiaDest, "tia.cmd"), "@echo off\r\n");
+                var returnedTia = HubCommands.EnsureShim(pathEnv, Catalog.FindProduct("tia"), tiaDest);
+                Assert(returnedTia == existingTiaExe, "EnsureShim must preserve existing tia.exe in LocalBinDir");
+                Assert(!File.Exists(Path.Combine(pathEnv.LocalBinDir, "tia.cmd")), "EnsureShim must not create shadowing tia.cmd next to tia.exe");
+
+                var extSolidDir = Path.Combine(pathEnv.UserProfileDir, ".agents", "skills", "solid");
+                Directory.CreateDirectory(extSolidDir);
+                var extSolidExe = Path.Combine(extSolidDir, "solid.exe");
+                File.WriteAllText(extSolidExe, "EXT-SOLID");
+                var extSolidShim = Path.Combine(pathEnv.LocalBinDir, "solid.cmd");
+                var extShimBody = "@echo off\r\n\"" + extSolidExe + "\" %*\r\n";
+                File.WriteAllText(extSolidShim, extShimBody, Encoding.ASCII);
+                var solidDest = Path.Combine(pathEnv.InstallRoot, "solidworks-cli");
+                Directory.CreateDirectory(solidDest);
+                File.WriteAllText(Path.Combine(solidDest, "solid.cmd"), "@echo off\r\n");
+                HubCommands.EnsureShim(pathEnv, Catalog.FindProduct("solid"), solidDest);
+                Assert(File.ReadAllText(extSolidShim) == extShimBody, "EnsureShim must not clobber externally managed shim");
+            }
+            finally { Cleanup(pathRoot); }
+
+            // 2. Universal 1-command update (defaulting to --all)
+            var env = CreateSandbox(out var root, handler);
+            try
+            {
+                var projDir = Path.Combine(env.InstallRoot, "proj-cli");
+                Directory.CreateDirectory(projDir);
+                File.WriteAllText(Path.Combine(projDir, "proj.cmd"), "@echo off\r\n");
+
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                Directory.CreateDirectory(cadDir);
+                File.WriteAllText(Path.Combine(cadDir, "cad.cmd"), "@echo off\r\n");
+                File.WriteAllText(Path.Combine(cadDir, "cad.lic"), "REAL-CUSTOMER-LICENSE");
+
+                // Dry-run: update-available, no mutation
+                var dry = await HubCommands.UpdateAsync(env, Array.Empty<string>());
+                Assert(dry.ExitCode == 0, "update dry-run exit 0");
+                var dryJson = HubCommands.Serialize(dry.Payload);
+                Assert(dryJson.Contains("\"pathPreserved\":true"), "pathPreserved=true reported");
+                Assert(dryJson.Contains("\"status\":\"up-to-date\""), "codyte 0.3.0 is up-to-date");
+                Assert(dryJson.Contains("\"status\":\"update-available\""), "proj & cad report update-available");
+                Assert(!File.Exists(Path.Combine(projDir, "SKILL.md")), "dry-run must not extract");
+
+                // Apply: updates proj + cad, preserves cad.lic, syncs proj skill
+                var apply = await HubCommands.UpdateAsync(env, new[] { "--apply" });
+                Assert(apply.ExitCode == 0, "update --apply exit 0");
+                var applyJson = HubCommands.Serialize(apply.Payload);
+                Assert(applyJson.Contains("\"status\":\"updated\""), "proj & cad updated");
+                Assert(File.ReadAllText(Path.Combine(cadDir, "cad.lic")) == "REAL-CUSTOMER-LICENSE", "CRITICAL: cad.lic must be preserved across update!");
+                Assert(File.Exists(Path.Combine(env.UserProfileDir, ".claude", "skills", "proj", "SKILL.md")), "proj skill auto-synced after update");
+
+                // Second run: idempotent up-to-date
+                var second = await HubCommands.UpdateAsync(env, new[] { "--apply" });
+                Assert(second.ExitCode == 0, "second update exit 0");
+                var secondJson = HubCommands.Serialize(second.Payload);
+                Assert(!secondJson.Contains("\"status\":\"updated\""), "second run must report up-to-date, not re-update");
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestProfileAndMcpReadOnlyGuardAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var projDir = Path.Combine(root, "plant-project");
+                var nestedDir = Path.Combine(projDir, "plc", "sub");
+                Directory.CreateDirectory(nestedDir);
+
+                // 1. profile show when missing -> found: false
+                var missing = HubCommands.Profile(env, new[] { "show", "--dir", nestedDir });
+                Assert(missing.ExitCode == 0, "profile show missing exits 0");
+                Assert(HubCommands.Serialize(missing.Payload).Contains("\"found\":false"), "reports found=false");
+
+                // 2. profile init dry-run -> does not create file
+                var initDry = HubCommands.Profile(env, new[] { "init", "--dir", projDir });
+                Assert(initDry.ExitCode == 0, "profile init dry-run exits 0");
+                Assert(!File.Exists(Path.Combine(projDir, ".codyte.json")), "dry-run must not write .codyte.json");
+
+                // 3. profile init --apply -> creates .codyte.json with readOnly: true
+                var initApply = HubCommands.Profile(env, new[] { "init", "--dir", projDir, "--apply" });
+                Assert(initApply.ExitCode == 0, "profile init --apply exits 0");
+                var profilePath = Path.Combine(projDir, ".codyte.json");
+                Assert(File.Exists(profilePath), ".codyte.json created");
+
+                // 4. Non-destructive re-init without --force
+                var originalText = File.ReadAllText(profilePath, Encoding.UTF8);
+                var reInit = HubCommands.Profile(env, new[] { "init", "--dir", projDir, "--apply" });
+                Assert(reInit.ExitCode == 0 && HubCommands.Serialize(reInit.Payload).Contains("\"action\":\"skipped-exists\""),
+                    "re-init without --force must skip");
+                Assert(File.ReadAllText(profilePath, Encoding.UTF8) == originalText, "existing .codyte.json preserved");
+
+                // 5. profile show walks up from nestedDir
+                var showNested = HubCommands.Profile(env, new[] { "show", "--dir", nestedDir });
+                Assert(showNested.ExitCode == 0, "profile show from nested exits 0");
+                var showJson = HubCommands.Serialize(showNested.Payload);
+                Assert(showJson.Contains("\"found\":true") && showJson.Contains("\"readOnly\":true"), "walk-up found readOnly profile");
+
+                // 6. profile validate passes on clean template
+                var valOk = HubCommands.Profile(env, new[] { "validate", "--dir", nestedDir });
+                Assert(valOk.ExitCode == 0 && HubCommands.Serialize(valOk.Payload).Contains("\"valid\":true"), "clean template validates");
+
+                // 7. MCP readOnly enforcement blocks --apply and mutating verbs on cli_run and cli_batch
+                var tiaDir = Path.Combine(env.InstallRoot, "tia-portal-cli");
+                Directory.CreateDirectory(tiaDir);
+                File.WriteAllText(Path.Combine(tiaDir, "tia.cmd"), "@echo off\r\n", Encoding.ASCII);
+                env.GetEnv = k => k == "START_CLI_PIPE_TIA" ? "start-cli-absent-ro-" + Guid.NewGuid().ToString("N") : null;
+                var procCalls = 0;
+                env.RunProcess = (exe, a, wd) =>
+                {
+                    Interlocked.Increment(ref procCalls);
+                    return new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true}" };
+                };
+
+                var blockedRunReq = JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0",
+                    id = 1,
+                    method = "tools/call",
+                    @params = new
+                    {
+                        name = "cli_run",
+                        arguments = new { cli = "tia", args = new[] { "block-import", "--apply" }, cwd = nestedDir }
+                    }
+                });
+                var blockedRunResp = await McpServer.HandleLineAsync(env, blockedRunReq);
+                using (var doc = JsonDocument.Parse(blockedRunResp))
+                {
+                    var res = doc.RootElement.GetProperty("result");
+                    Assert(res.GetProperty("isError").GetBoolean(), "blocked cli_run returns isError=true");
+                    var text = res.GetProperty("content")[0].GetProperty("text").GetString();
+                    using (var p = JsonDocument.Parse(text))
+                    {
+                        Assert(!p.RootElement.GetProperty("ok").GetBoolean(), "ok=false");
+                        Assert(p.RootElement.GetProperty("code").GetString() == "PROFILE_READ_ONLY_BLOCKED",
+                            "code must be PROFILE_READ_ONLY_BLOCKED");
+                    }
+                }
+                Assert(procCalls == 0, "blocked mutating call must NOT invoke subprocess");
+
+                // cli_batch: read-only call succeeds, --apply call is blocked with PROFILE_READ_ONLY_BLOCKED
+                var batchReq = JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0",
+                    id = 2,
+                    method = "tools/call",
+                    @params = new
+                    {
+                        name = "cli_batch",
+                        arguments = new
+                        {
+                            parallel = false,
+                            calls = new object[]
+                            {
+                                new { cli = "tia", args = new[] { "info" }, cwd = nestedDir },
+                                new { cli = "tia", args = new[] { "sync", "--apply" }, cwd = nestedDir }
+                            }
+                        }
+                    }
+                });
+                var batchResp = await McpServer.HandleLineAsync(env, batchReq);
+                using (var doc = JsonDocument.Parse(batchResp))
+                {
+                    var text = doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+                    using (var p = JsonDocument.Parse(text))
+                    {
+                        var results = p.RootElement.GetProperty("results");
+                        Assert(results[0].GetProperty("ok").GetBoolean(), "read-only info call allowed");
+                        Assert(!results[1].GetProperty("ok").GetBoolean(), "mutating batch item blocked");
+                        Assert(results[1].GetProperty("code").GetString() == "PROFILE_READ_ONLY_BLOCKED", "batch item reports PROFILE_READ_ONLY_BLOCKED");
+                    }
+                }
+                Assert(procCalls == 1, "only the read-only call should have executed");
+
+                // 8. profile validate reports missing docRoots and aliasesFile
+                File.WriteAllText(profilePath, JsonSerializer.Serialize(new
+                {
+                    schema = "codyte-profile/v1",
+                    projectName = "plant-project",
+                    docRoots = new[] { "./missing-docs" },
+                    aliasesFile = "./missing-aliases.json",
+                    readOnly = false
+                }), Encoding.UTF8);
+
+                var valBad = HubCommands.Profile(env, new[] { "validate", "--dir", projDir });
+                Assert(valBad.ExitCode == 1, "invalid paths must fail validation");
+                var valBadJson = HubCommands.Serialize(valBad.Payload);
+                Assert(valBadJson.Contains("\"valid\":false") && valBadJson.Contains("docRoots") && valBadJson.Contains("aliasesFile"),
+                    "validation reports docRoots and aliasesFile issues");
+
+                // 9. When readOnly is false, --apply is allowed
+                var allowedRunResp = await McpServer.HandleLineAsync(env, blockedRunReq);
+                using (var doc = JsonDocument.Parse(allowedRunResp))
+                {
+                    var res = doc.RootElement.GetProperty("result");
+                    Assert(!res.GetProperty("isError").GetBoolean(), "readOnly=false allows --apply");
+                }
+                Assert(procCalls == 2, "subprocess executed when readOnly=false");
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static Task TestTraceMockedProjAndTiaAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var projWorkDir = Path.Combine(root, "trace-proj");
+                Directory.CreateDirectory(projWorkDir);
+                File.WriteAllText(Path.Combine(projWorkDir, ".codyte.json"), JsonSerializer.Serialize(new
+                {
+                    schema = "codyte-profile/v1",
+                    projectName = "trace-proj",
+                    workerMajor = 19,
+                    docRoots = new[] { "." },
+                    approvedSources = new[] { "IO-List-RevB.xlsx" },
+                    readOnly = true
+                }), Encoding.UTF8);
+
+                // Install dummy proj and tia shims (cad and elipse intentionally absent)
+                var projCliDir = Path.Combine(env.InstallRoot, "proj-cli");
+                var tiaCliDir = Path.Combine(env.InstallRoot, "tia-portal-cli");
+                Directory.CreateDirectory(projCliDir);
+                Directory.CreateDirectory(tiaCliDir);
+                File.WriteAllText(Path.Combine(projCliDir, "proj.cmd"), "@echo off\r\n", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(tiaCliDir, "tia.cmd"), "@echo off\r\n", Encoding.ASCII);
+
+                var callCount = 0;
+                var tiaReturnsMatch = true;
+                var tiaOffline = false;
+                env.RunProcess = (exe, a, wd) =>
+                {
+                    callCount++;
+                    var joined = string.Join(" ", a ?? Array.Empty<string>());
+                    if (joined.Contains("proj.cmd"))
+                    {
+                        return new ProcessResult
+                        {
+                            ExitCode = 0,
+                            StdOut = "{\"ok\":true,\"matches\":[{\"file\":\"IO-List-RevB.xlsx\",\"sheet\":\"AI\",\"tag\":\"FT-101\",\"address\":\"IW100\"}]}"
+                        };
+                    }
+                    if (joined.Contains("tia.cmd"))
+                    {
+                        if (tiaOffline)
+                            return new ProcessResult { ExitCode = 4, StdErr = "No attached TIA Portal session" };
+                        if (!tiaReturnsMatch)
+                            return new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true,\"matches\":[]}" };
+                        return new ProcessResult
+                        {
+                            ExitCode = 0,
+                            StdOut = "{\"ok\":true,\"matches\":[{\"block\":\"FB_FlowCtrl\",\"tag\":\"FT-101\",\"address\":\"%IW100\"}]}"
+                        };
+                    }
+                    return new ProcessResult { ExitCode = 1, StdErr = "unexpected cli" };
+                };
+
+                // 1. Dry-run does not spawn any process
+                var dry = HubCommands.Trace(env, new[] { "FT-101", "--dir", projWorkDir, "--dry-run" });
+                Assert(dry.ExitCode == 0 && callCount == 0, "trace --dry-run must not spawn processes");
+
+                // 2. Both proj and tia find FT-101 -> no broken links, complete=true
+                var full = HubCommands.Trace(env, new[] { "FT-101", "--dir", projWorkDir });
+                Assert(full.ExitCode == 0, "trace exit 0");
+                var fullJson = HubCommands.Serialize(full.Payload);
+                Assert(Encoding.UTF8.GetByteCount(fullJson) <= CliOutputGuard.AntigravityMaxBytes, "trace output <= 9.5 KB");
+                using (var doc = JsonDocument.Parse(fullJson))
+                {
+                    var chain = doc.RootElement.GetProperty("chain");
+                    Assert(chain.GetProperty("docs").GetProperty("matchCount").GetInt32() == 1, "docs 1 match");
+                    Assert(chain.GetProperty("plc").GetProperty("matchCount").GetInt32() == 1, "plc 1 match");
+                    Assert(chain.GetProperty("plc").GetProperty("workerMajor").GetInt32() == 19, "workerMajor=19 from profile");
+                    Assert(chain.GetProperty("hmi").GetProperty("status").GetString() == "not-installed", "hmi marked not-installed");
+                    Assert(chain.GetProperty("brokenLinks").GetArrayLength() == 0, "no broken links when both match");
+                    Assert(chain.GetProperty("coverage").GetProperty("complete").GetBoolean(), "coverage complete=true");
+                }
+
+                // 3. Broken link detection: proj finds tag, tia returns 0 matches
+                tiaReturnsMatch = false;
+                var broken = HubCommands.Trace(env, new[] { "FT-101", "--dir", projWorkDir });
+                Assert(broken.ExitCode == 0, "trace broken link still exits 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(broken.Payload)))
+                {
+                    var chain = doc.RootElement.GetProperty("chain");
+                    var links = chain.GetProperty("brokenLinks");
+                    Assert(links.GetArrayLength() == 1, "expected 1 broken link");
+                    Assert(links[0].GetProperty("from").GetString() == "docs" && links[0].GetProperty("to").GetString() == "plc",
+                        "broken link docs -> plc detected");
+                    Assert(!chain.GetProperty("coverage").GetProperty("complete").GetBoolean(), "coverage complete=false");
+                }
+
+                // 4. Offline TIA does not crash trace
+                tiaOffline = true;
+                var offline = HubCommands.Trace(env, new[] { "FT-101", "--dir", projWorkDir });
+                Assert(offline.ExitCode == 0, "offline discipline must not crash trace");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(offline.Payload)))
+                {
+                    var plc = doc.RootElement.GetProperty("chain").GetProperty("plc");
+                    Assert(plc.GetProperty("status").GetString() == "offline", "plc marked offline");
+                }
+            }
+            finally { Cleanup(root); }
+            return Task.CompletedTask;
+        }
+
+        private static async Task TestFeedbackRedactionAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var fakeUserHome = Path.Combine(root, "Users", "JaneEngineer");
+                var fakeProjDir = Path.Combine(root, "Customers", "AcmeSecretPlant");
+                Directory.CreateDirectory(Path.Combine(fakeUserHome, ".claude"));
+                Directory.CreateDirectory(fakeProjDir);
+                env.UserProfileDir = fakeUserHome;
+
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                Directory.CreateDirectory(cadDir);
+                File.WriteAllText(Path.Combine(cadDir, "cad.cmd"), "@echo off\r\n", Encoding.ASCII);
+                env.GetEnv = k => k == "START_CLI_PIPE_CAD" ? "start-cli-absent-fb-" + Guid.NewGuid().ToString("N") : null;
+
+                var draftPath = Path.Combine(fakeProjDir, "custom-feedback.md");
+
+                // 1. Dry-run previews without writing file
+                var dry = await HubCommands.FeedbackAsync(env, new[] { "--dir", fakeProjDir, "--out", draftPath });
+                Assert(dry.ExitCode == 0, "feedback dry-run exit 0");
+                Assert(!File.Exists(draftPath), "dry-run must not write draft file");
+
+                // 2. Apply writes locally redacted markdown draft (with optional --bench)
+                var applied = await HubCommands.FeedbackAsync(env, new[] { "--dir", fakeProjDir, "--out", draftPath, "--bench", "cad", "--apply" });
+                Assert(applied.ExitCode == 0, "feedback --apply exit 0");
+                Assert(File.Exists(draftPath), "feedback draft written");
+
+                var md = File.ReadAllText(draftPath, Encoding.UTF8);
+                Assert(md.Contains(Catalog.HubVersion), "draft includes Hub version");
+                Assert(md.Contains("<PROJECT_DIR>"), "project dir redacted to <PROJECT_DIR>");
+                Assert(!md.Contains("AcmeSecretPlant", StringComparison.OrdinalIgnoreCase), "project folder name must be redacted");
+                Assert(!md.Contains("JaneEngineer", StringComparison.OrdinalIgnoreCase), "user profile name must be redacted");
+                if (!string.IsNullOrWhiteSpace(Environment.MachineName) && Environment.MachineName.Length >= 3)
+                    Assert(!md.Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase), "machine name must be redacted");
+                if (!string.IsNullOrWhiteSpace(Environment.UserName) && Environment.UserName.Length >= 3)
+                    Assert(!md.Contains(Environment.UserName, StringComparison.OrdinalIgnoreCase), "OS username must be redacted");
+                Assert(md.Contains("## Benchmark Summary (`cad`)"), "optional bench summary included");
+
+                // Also verify generic C:\Users\<name> redaction helper directly
+                var sample = "Error in C:\\Users\\CarlosSecret\\Documents\\proj.ap19 at " + fakeProjDir;
+                var redactedSample = HubCommands.RedactFeedbackText(sample, env, fakeProjDir, out var count);
+                Assert(count >= 2, "redactions counted");
+                Assert(redactedSample.Contains("<USER_HOME>") && redactedSample.Contains("<PROJECT_DIR>"), "both tokens present: " + redactedSample);
+                Assert(!redactedSample.Contains("CarlosSecret") && !redactedSample.Contains("AcmeSecretPlant"), "no leaked names: " + redactedSample);
             }
             finally { Cleanup(root); }
         }

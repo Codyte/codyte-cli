@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -15,10 +16,21 @@ namespace Start.Cli
         public string StdErr { get; set; } = string.Empty;
     }
 
+    internal sealed class AgentHostTarget
+    {
+        public string Host { get; set; }
+        public string BaseDir { get; set; }
+        public string SkillsDir { get; set; }
+        public string RulesDir { get; set; }
+        public string RuleExt { get; set; }
+        public string Format { get; set; } // "md", "mdc", "none"
+    }
+
     internal sealed class HubEnvironment
     {
         public string SiteBaseUrl { get; set; } = Catalog.DefaultSiteBase;
         public string InstallRoot { get; set; }
+        public string HubInstallDir { get; set; }
         public string LocalBinDir { get; set; }
         public string UserProfileDir { get; set; }
         public string ScratchDir { get; set; }
@@ -59,12 +71,18 @@ namespace Start.Cli
             var client = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
             client.DefaultRequestHeaders.UserAgent.ParseAdd("Codyte-CLI/" + Catalog.HubVersion);
 
+            var appBase = AppContext.BaseDirectory?.TrimEnd('\\', '/');
+            var hubDir = (!string.IsNullOrWhiteSpace(appBase) && File.Exists(Path.Combine(appBase, "SKILL.md")))
+                ? appBase
+                : null;
+
             return new HubEnvironment
             {
                 SiteBaseUrl = string.IsNullOrWhiteSpace(siteOverride)
                     ? Catalog.DefaultSiteBase
                     : siteOverride.Trim().TrimEnd('/'),
                 InstallRoot = installRoot,
+                HubInstallDir = hubDir,
                 LocalBinDir = localBin,
                 UserProfileDir = userProfile,
                 ScratchDir = scratchDir,
@@ -91,8 +109,12 @@ namespace Start.Cli
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
                 CreateNoWindow = true
             };
+            psi.Environment["PYTHONUTF8"] = "1";
+            psi.Environment["PYTHONIOENCODING"] = "utf-8";
             if (!string.IsNullOrWhiteSpace(workingDir) && Directory.Exists(workingDir))
                 psi.WorkingDirectory = workingDir;
 
@@ -146,22 +168,116 @@ namespace Start.Cli
             return Path.Combine(InstallRoot, product.InstallFolder, product.LicFileName);
         }
 
+        public string ResolveHubInstallDir()
+        {
+            var envVal = GetEnv(Catalog.HubProduct.EnvHomeVar);
+            if (!string.IsNullOrWhiteSpace(envVal) && Directory.Exists(envVal))
+                return envVal;
+
+            var stdDir = Path.Combine(InstallRoot, Catalog.HubProduct.InstallFolder);
+            if (Directory.Exists(stdDir))
+                return stdDir;
+
+            var devSkillDir = Path.Combine(UserProfileDir, ".agents", "skills", Catalog.HubProduct.InstallFolder);
+            if (Directory.Exists(devSkillDir))
+                return devSkillDir;
+
+            if (!string.IsNullOrWhiteSpace(HubInstallDir) && Directory.Exists(HubInstallDir))
+                return HubInstallDir;
+
+            return stdDir;
+        }
+
+        public AgentHostTarget[] GetAgentHostTargets(bool includeAgentsShared = true)
+        {
+            var codexEnv = GetEnv("CODEX_HOME");
+            var codexHome = !string.IsNullOrWhiteSpace(codexEnv)
+                ? codexEnv.Trim()
+                : Path.Combine(UserProfileDir, ".codex");
+
+            var list = new List<AgentHostTarget>
+            {
+                new AgentHostTarget
+                {
+                    Host = "claude",
+                    BaseDir = Path.Combine(UserProfileDir, ".claude"),
+                    SkillsDir = Path.Combine(UserProfileDir, ".claude", "skills"),
+                    RulesDir = Path.Combine(UserProfileDir, ".claude", "rules"),
+                    RuleExt = ".md",
+                    Format = "md"
+                },
+                new AgentHostTarget
+                {
+                    Host = "codex",
+                    BaseDir = codexHome,
+                    SkillsDir = Path.Combine(codexHome, "skills"),
+                    RulesDir = Path.Combine(codexHome, "rules"),
+                    RuleExt = ".md",
+                    Format = "md"
+                },
+                new AgentHostTarget
+                {
+                    Host = "antigravity",
+                    BaseDir = Path.Combine(UserProfileDir, ".gemini", "config"),
+                    SkillsDir = Path.Combine(UserProfileDir, ".gemini", "config", "skills"),
+                    RulesDir = Path.Combine(UserProfileDir, ".gemini", "config", "rules"),
+                    RuleExt = ".md",
+                    Format = "md"
+                },
+                new AgentHostTarget
+                {
+                    Host = "gemini-cli",
+                    BaseDir = Path.Combine(UserProfileDir, ".gemini"),
+                    SkillsDir = Path.Combine(UserProfileDir, ".gemini", "skills"),
+                    RulesDir = string.Empty,
+                    RuleExt = string.Empty,
+                    Format = "none"
+                },
+                new AgentHostTarget
+                {
+                    Host = "cursor",
+                    BaseDir = Path.Combine(UserProfileDir, ".cursor"),
+                    SkillsDir = Path.Combine(UserProfileDir, ".cursor", "skills"),
+                    RulesDir = Path.Combine(UserProfileDir, ".cursor", "rules"),
+                    RuleExt = ".mdc",
+                    Format = "mdc"
+                }
+            };
+
+            if (includeAgentsShared)
+            {
+                list.Add(new AgentHostTarget
+                {
+                    Host = "agents-shared",
+                    BaseDir = Path.Combine(UserProfileDir, ".agents"),
+                    SkillsDir = Path.Combine(UserProfileDir, ".agents", "skills"),
+                    RulesDir = string.Empty,
+                    RuleExt = string.Empty,
+                    Format = "none"
+                });
+            }
+
+            return list.ToArray();
+        }
+
+        public AgentHostTarget[] DetectAgentHostTargets(bool includeAgentsShared = true)
+        {
+            var detected = new List<AgentHostTarget>();
+            foreach (var h in GetAgentHostTargets(includeAgentsShared))
+            {
+                if (!string.IsNullOrWhiteSpace(h.BaseDir) && Directory.Exists(h.BaseDir))
+                    detected.Add(h);
+            }
+            return detected.ToArray();
+        }
+
         public Dictionary<string, string> DetectAgentSkillRoots()
         {
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var candidates = new (string Host, string ProbeDir, string SkillsDir)[]
+            foreach (var h in DetectAgentHostTargets(includeAgentsShared: true))
             {
-                ("antigravity", Path.Combine(UserProfileDir, ".gemini"), Path.Combine(UserProfileDir, ".gemini", "config", "skills")),
-                ("agents-shared", Path.Combine(UserProfileDir, ".agents"), Path.Combine(UserProfileDir, ".agents", "skills")),
-                ("claude", Path.Combine(UserProfileDir, ".claude"), Path.Combine(UserProfileDir, ".claude", "skills")),
-                ("codex", Path.Combine(UserProfileDir, ".codex"), Path.Combine(UserProfileDir, ".codex", "skills")),
-                ("cursor", Path.Combine(UserProfileDir, ".cursor"), Path.Combine(UserProfileDir, ".cursor", "skills"))
-            };
-
-            foreach (var c in candidates)
-            {
-                if (Directory.Exists(c.ProbeDir))
-                    map[c.Host] = c.SkillsDir;
+                if (!string.IsNullOrWhiteSpace(h.SkillsDir))
+                    map[h.Host] = h.SkillsDir;
             }
             return map;
         }

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -12,6 +14,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Start.Cli.Kit;
 
 namespace Start.Cli
 {
@@ -158,6 +161,7 @@ namespace Start.Cli
         public static async Task<CommandOutput> InstallAsync(HubEnvironment env, string[] args)
         {
             var apply = HasFlag(args, "--apply");
+            var noSkillSync = HasFlag(args, "--no-skill-sync");
             var targetArg = FirstPositional(args);
             if (string.IsNullOrWhiteSpace(targetArg))
             {
@@ -244,7 +248,30 @@ namespace Start.Cli
                         try { File.Delete(tmpZip); } catch { }
                     }
 
+                    WriteInstalledMeta(destDir, version ?? "unknown", actualSha);
                     var shimCreated = EnsureShim(env, p, destDir);
+                    var installedBin = FindInstalledCommand(env, p, destDir);
+                    object skillSyncSummary;
+                    if (noSkillSync)
+                    {
+                        skillSyncSummary = new { skipped = "no-skill-sync" };
+                    }
+                    else if (string.IsNullOrEmpty(installedBin))
+                    {
+                        skillSyncSummary = new { skipped = "binary-not-installed" };
+                    }
+                    else if (!File.Exists(Path.Combine(destDir, "SKILL.md")))
+                    {
+                        skillSyncSummary = new { skipped = "skill-md-not-found" };
+                    }
+                    else
+                    {
+                        var syncRows = SyncProductToAgentHosts(env, p, destDir, apply: true, hostFilter: null);
+                        skillSyncSummary = new
+                        {
+                            hosts = syncRows.Select(r => new { host = r.Host, skill = r.Skill, rule = r.Rule }).ToArray()
+                        };
+                    }
 
                     results.Add(new
                     {
@@ -253,7 +280,8 @@ namespace Start.Cli
                         version = version ?? "unknown",
                         sha256 = actualSha,
                         installDir = destDir,
-                        shim = shimCreated
+                        shim = shimCreated,
+                        skillSync = skillSyncSummary
                     });
                 }
                 catch (Exception ex)
@@ -284,14 +312,27 @@ namespace Start.Cli
             };
         }
 
-        private static string EnsureShim(HubEnvironment env, ProductSpec p, string destDir)
+        internal static string EnsureShim(HubEnvironment env, ProductSpec p, string destDir)
         {
             Directory.CreateDirectory(env.LocalBinDir);
+            var existingBinExe = Path.Combine(env.LocalBinDir, p.Command + ".exe");
+            if (File.Exists(existingBinExe))
+            {
+                // Preserve existing native binary/shim in LocalBinDir (never shadow with .cmd).
+                return existingBinExe;
+            }
+
+            var shimPath = Path.Combine(env.LocalBinDir, p.Command + ".cmd");
+            if (File.Exists(shimPath) && IsExternalManagedShim(shimPath, destDir))
+            {
+                // Preserve existing shim pointing to a valid externally managed install (e.g. *_CLI_HOME or ~/.agents/skills).
+                return shimPath;
+            }
+
             var exeInDest = Path.Combine(destDir, p.Command + ".exe");
             var cmdInDest = Path.Combine(destDir, p.Command + ".cmd");
             var pyInDest = Path.Combine(destDir, p.Command + ".py");
 
-            var shimPath = Path.Combine(env.LocalBinDir, p.Command + ".cmd");
             if (File.Exists(exeInDest))
             {
                 File.WriteAllText(shimPath, "@echo off\r\n\"" + exeInDest + "\" %*\r\n", Encoding.ASCII);
@@ -310,6 +351,29 @@ namespace Start.Cli
                 return shimPath;
             }
             return null;
+        }
+
+        private static bool IsExternalManagedShim(string shimPath, string destDir)
+        {
+            try
+            {
+                var content = File.ReadAllText(shimPath, Encoding.UTF8);
+                var fullDest = Path.GetFullPath(destDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+                var matches = Regex.Matches(content, "\"([^\"]+)\"");
+                foreach (Match m in matches)
+                {
+                    var candidate = m.Groups[1].Value;
+                    if (string.IsNullOrWhiteSpace(candidate) || !Path.IsPathRooted(candidate))
+                        continue;
+                    if (!File.Exists(candidate))
+                        continue;
+                    var fullCand = Path.GetFullPath(candidate);
+                    if (!fullCand.StartsWith(fullDest, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         internal static void ExtractZipSafe(string zipPath, string destDir)
@@ -790,34 +854,46 @@ namespace Start.Cli
             if (string.Equals(sub, "sync", StringComparison.OrdinalIgnoreCase))
             {
                 var synced = new List<object>();
+
+                // 1. Sync codyte itself from its own install dir (where codyte's SKILL.md lives)
+                var hubDir = env.ResolveHubInstallDir();
+                if (File.Exists(Path.Combine(hubDir, "SKILL.md")))
+                {
+                    foreach (var r in SyncProductToAgentHosts(env, Catalog.HubProduct, hubDir, apply, hostFilter))
+                    {
+                        synced.Add(new
+                        {
+                            product = Catalog.HubProduct.Id,
+                            host = r.Host,
+                            present = r.Present,
+                            skill = r.Skill,
+                            skillPath = r.SkillPath,
+                            rule = r.Rule,
+                            rulePath = r.RulePath
+                        });
+                    }
+                }
+
+                // 2. Sync all installed Catalog.Products (never register if product binary is not installed)
                 foreach (var p in Catalog.Products)
                 {
                     var prodDir = env.ResolveProductInstallDir(p);
-                    var srcSkill = Path.Combine(prodDir, "SKILL.md");
-                    if (!File.Exists(srcSkill)) continue;
+                    var binCmd = FindInstalledCommand(env, p, prodDir);
+                    if (string.IsNullOrEmpty(binCmd)) continue;
+                    if (!File.Exists(Path.Combine(prodDir, "SKILL.md"))) continue;
 
-                    foreach (var kv in hosts)
+                    foreach (var r in SyncProductToAgentHosts(env, p, prodDir, apply, hostFilter))
                     {
-                        var destDir = Path.Combine(kv.Value, p.Id);
-                        var destSkill = Path.Combine(destDir, "SKILL.md");
-                        if (string.Equals(Path.GetFullPath(srcSkill), Path.GetFullPath(destSkill), StringComparison.OrdinalIgnoreCase))
-                            continue;
-
-                        if (File.Exists(destSkill))
+                        synced.Add(new
                         {
-                            synced.Add(new { product = p.Id, host = kv.Key, status = "already-present", path = destSkill });
-                            continue;
-                        }
-
-                        if (!apply)
-                        {
-                            synced.Add(new { product = p.Id, host = kv.Key, status = "would-sync", path = destSkill });
-                            continue;
-                        }
-
-                        Directory.CreateDirectory(destDir);
-                        File.Copy(srcSkill, destSkill, overwrite: false);
-                        synced.Add(new { product = p.Id, host = kv.Key, status = "synced", path = destSkill });
+                            product = p.Id,
+                            host = r.Host,
+                            present = r.Present,
+                            skill = r.Skill,
+                            skillPath = r.SkillPath,
+                            rule = r.Rule,
+                            rulePath = r.RulePath
+                        });
                     }
                 }
 
@@ -838,6 +914,350 @@ namespace Start.Cli
 
             return Error(2, "skills", "Unknown skills subcommand: " + sub + " (use info, install, or sync).",
                 new[] { "codyte skills info", "codyte skills install --apply", "codyte skills sync --apply" });
+        }
+
+        internal sealed class HostSyncResult
+        {
+            public string Host { get; set; }
+            public bool Present { get; set; }
+            public string Skill { get; set; }
+            public string SkillPath { get; set; }
+            public string Rule { get; set; }
+            public string RulePath { get; set; }
+        }
+
+        internal static bool IsUnderTempDir(string path, HubEnvironment env)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            var full = Path.GetFullPath(path).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+            var tempCandidates = new List<string>();
+            var sysTemp = Path.GetTempPath();
+            if (!string.IsNullOrWhiteSpace(sysTemp)) tempCandidates.Add(sysTemp);
+            var envTemp = env?.GetEnv("TEMP");
+            if (!string.IsNullOrWhiteSpace(envTemp)) tempCandidates.Add(envTemp);
+
+            foreach (var t in tempCandidates)
+            {
+                var fullTemp = Path.GetFullPath(t).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+                if (full.StartsWith(fullTemp, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        internal static bool ShouldBlockTempSync(string productDir, HubEnvironment env)
+        {
+            if (!IsUnderTempDir(productDir, env))
+                return false;
+            if (env != null && IsUnderTempDir(env.UserProfileDir, env))
+                return false;
+            return true;
+        }
+
+        internal static string GetAgentRuleMarker(ProductSpec product)
+        {
+            var slug = Regex.Replace((product.Name ?? product.Id ?? "CLI").ToUpperInvariant(), "[^A-Z0-9-]", "-");
+            return "<!-- AUTO-MANAGED BY " + slug + " INSTALLER -->";
+        }
+
+        internal static string GetAgentRuleContent(ProductSpec product, string productDir, string hostName, string format)
+        {
+            var marker = GetAgentRuleMarker(product);
+            var productName = product.Name ?? product.Id;
+            var cliCmd = product.Command ?? product.Id;
+            var envHomeVar = product.EnvHomeVar ?? (cliCmd.ToUpperInvariant() + "_CLI_HOME");
+            var bootVerb = string.IsNullOrWhiteSpace(product.BootVerb) ? "env" : product.BootVerb;
+            var exts = (product.ProjectExtensions ?? Array.Empty<string>())
+                .Where(e => !string.IsNullOrWhiteSpace(e))
+                .ToArray();
+            var extText = exts.Length > 0
+                ? string.Join(", ", exts.Select(e => "." + e.TrimStart('.')))
+                : productName;
+            var capHint = string.Equals(hostName, "antigravity", StringComparison.OrdinalIgnoreCase)
+                ? "9.5 KB (Antigravity 10 KiB shell cap)"
+                : "25 KB (agent stdout cap)";
+
+            var body = string.Join("\n", new[]
+            {
+                marker,
+                "# " + productName + " (`" + cliCmd + "`)",
+                "",
+                "- **When to activate:** Whenever the task involves " + productName + " or files (" + extText + "), read `SKILL.md` / `AGENTS.md` under `" + productDir + "` (`" + envHomeVar + "`).",
+                "- **Ring-0 boot first:** Start with `" + cliCmd + " " + bootVerb + "` before attaching or writing.",
+                "- **Dry-run by default:** Write verbs preview safely until `--apply` is passed explicitly.",
+                "- **Agent optimization:** Batch discovery calls (one bounded command per layer), never run concurrent single-session calls, and use `--out-file` for payloads over " + capHint + " (`CliOutputGuard` auto-caps stdout for this host)."
+            });
+
+            if (string.Equals(format, "mdc", StringComparison.OrdinalIgnoreCase))
+            {
+                var front = string.Join("\n", new[]
+                {
+                    "---",
+                    "description: Operating and optimization rules for " + productName + " (" + cliCmd + ")",
+                    "alwaysApply: false",
+                    "---",
+                    ""
+                });
+                return front + body + "\n";
+            }
+
+            return body + "\n";
+        }
+
+        internal static List<HostSyncResult> SyncProductToAgentHosts(
+            HubEnvironment env,
+            ProductSpec product,
+            string productDir,
+            bool apply,
+            string hostFilter)
+        {
+            var results = new List<HostSyncResult>();
+            var repo = Path.GetFullPath(productDir).TrimEnd('\\', '/');
+
+            if (ShouldBlockTempSync(repo, env))
+            {
+                results.Add(new HostSyncResult
+                {
+                    Host = "all",
+                    Present = false,
+                    Skill = "skipped-temp",
+                    SkillPath = string.Empty,
+                    Rule = "skipped-temp",
+                    RulePath = string.Empty
+                });
+                return results;
+            }
+
+            var installFld = !string.IsNullOrWhiteSpace(product.InstallFolder) ? product.InstallFolder : product.Id;
+            var aliases = (product.SkillAliases ?? Array.Empty<string>())
+                .Where(a => !string.IsNullOrWhiteSpace(a))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (aliases.Length == 0)
+                aliases = new[] { installFld, product.Id }.Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+            var targets = env.DetectAgentHostTargets(includeAgentsShared: true);
+            if (!string.IsNullOrWhiteSpace(hostFilter))
+            {
+                targets = targets
+                    .Where(h => string.Equals(h.Host, hostFilter, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+            }
+
+            var utf8NoBom = new UTF8Encoding(false);
+            var srcSkillMd = Path.Combine(repo, "SKILL.md");
+
+            foreach (var h in targets)
+            {
+                // Per-host temp guard (e.g. if CODEX_HOME points outside %TEMP% while productDir is under %TEMP%)
+                if (IsUnderTempDir(repo, env) && !IsUnderTempDir(h.BaseDir, env))
+                {
+                    results.Add(new HostSyncResult
+                    {
+                        Host = h.Host,
+                        Present = true,
+                        Skill = "skipped-temp",
+                        SkillPath = string.Empty,
+                        Rule = "skipped-temp",
+                        RulePath = string.Empty
+                    });
+                    continue;
+                }
+
+                // 1. Skill wiring (non-destructive; cleans dangling junctions; junction with SKILL.md copy fallback)
+                var skillStatus = "skipped";
+                var skillPath = string.Empty;
+                if (!string.IsNullOrWhiteSpace(h.SkillsDir))
+                {
+                    if (apply && !Directory.Exists(h.SkillsDir))
+                    {
+                        try { Directory.CreateDirectory(h.SkillsDir); } catch { }
+                    }
+
+                    var anyExisting = false;
+                    if (Directory.Exists(h.SkillsDir))
+                    {
+                        foreach (var al in aliases)
+                        {
+                            var cand = Path.Combine(h.SkillsDir, al);
+                            if (IsDanglingReparsePoint(cand))
+                            {
+                                if (apply)
+                                {
+                                    try { Directory.Delete(cand, false); } catch { }
+                                }
+                                continue;
+                            }
+
+                            if (Directory.Exists(cand) || File.Exists(cand))
+                            {
+                                anyExisting = true;
+                                if (string.IsNullOrEmpty(skillPath))
+                                    skillPath = cand;
+                            }
+                        }
+                    }
+
+                    if (anyExisting)
+                    {
+                        skillStatus = "present";
+                    }
+                    else if (!apply)
+                    {
+                        skillStatus = "missing";
+                        skillPath = Path.Combine(h.SkillsDir, aliases[0]);
+                    }
+                    else
+                    {
+                        skillPath = Path.Combine(h.SkillsDir, aliases[0]);
+                        if (TryCreateDirectoryJunction(skillPath, repo))
+                        {
+                            skillStatus = "created";
+                        }
+                        else
+                        {
+                            try
+                            {
+                                Directory.CreateDirectory(skillPath);
+                                var destSkillMd = Path.Combine(skillPath, "SKILL.md");
+                                if (File.Exists(srcSkillMd) && !File.Exists(destSkillMd))
+                                    File.Copy(srcSkillMd, destSkillMd, overwrite: false);
+                                skillStatus = "copied";
+                            }
+                            catch
+                            {
+                                skillStatus = "error";
+                            }
+                        }
+                    }
+                }
+
+                // 2. Managed routing & optimization rule
+                var ruleStatus = "n/a";
+                var rulePath = string.Empty;
+                if (!string.IsNullOrWhiteSpace(h.RulesDir) && !string.IsNullOrWhiteSpace(h.RuleExt))
+                {
+                    rulePath = Path.Combine(h.RulesDir, installFld + h.RuleExt);
+                    var wanted = GetAgentRuleContent(product, repo, h.Host, h.Format).Replace("\r\n", "\n");
+                    if (File.Exists(rulePath))
+                    {
+                        var existing = File.ReadAllText(rulePath, utf8NoBom).Replace("\r\n", "\n");
+                        if (string.Equals(existing, wanted, StringComparison.Ordinal))
+                        {
+                            ruleStatus = "up-to-date";
+                        }
+                        else if (!apply)
+                        {
+                            ruleStatus = "outdated";
+                        }
+                        else
+                        {
+                            try
+                            {
+                                File.WriteAllText(rulePath, wanted, utf8NoBom);
+                                ruleStatus = "updated";
+                            }
+                            catch
+                            {
+                                ruleStatus = "error";
+                            }
+                        }
+                    }
+                    else if (!apply)
+                    {
+                        ruleStatus = "missing";
+                    }
+                    else
+                    {
+                        try
+                        {
+                            if (!Directory.Exists(h.RulesDir))
+                                Directory.CreateDirectory(h.RulesDir);
+                            File.WriteAllText(rulePath, wanted, utf8NoBom);
+                            ruleStatus = "created";
+                        }
+                        catch
+                        {
+                            ruleStatus = "error";
+                        }
+                    }
+                }
+
+                results.Add(new HostSyncResult
+                {
+                    Host = h.Host,
+                    Present = true,
+                    Skill = skillStatus,
+                    SkillPath = skillPath,
+                    Rule = ruleStatus,
+                    RulePath = rulePath
+                });
+            }
+
+            return results;
+        }
+
+        private static bool IsDanglingReparsePoint(string path)
+        {
+            try
+            {
+                var attrs = File.GetAttributes(path);
+                if ((attrs & FileAttributes.ReparsePoint) == 0)
+                    return false;
+
+                var di = new DirectoryInfo(path);
+                if (!string.IsNullOrEmpty(di.LinkTarget))
+                {
+                    var resolved = Path.IsPathRooted(di.LinkTarget)
+                        ? di.LinkTarget
+                        : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(path) ?? string.Empty, di.LinkTarget));
+                    if (!Directory.Exists(resolved))
+                        return true;
+                }
+
+                try
+                {
+                    using (var e = Directory.EnumerateFileSystemEntries(path).GetEnumerator())
+                        e.MoveNext();
+                    return false;
+                }
+                catch (DirectoryNotFoundException) { return true; }
+                catch (IOException) { return true; }
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            catch { return false; }
+        }
+
+        private static bool TryCreateDirectoryJunction(string linkPath, string targetDir)
+        {
+            try
+            {
+                if (!OperatingSystem.IsWindows())
+                    return false;
+
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = "/c mklink /J \"" + linkPath + "\" \"" + targetDir + "\"",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8,
+                    CreateNoWindow = true
+                };
+                using (var p = System.Diagnostics.Process.Start(psi))
+                {
+                    if (p == null) return false;
+                    p.WaitForExit(5000);
+                    return p.ExitCode == 0 && Directory.Exists(linkPath);
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static void CopyDirectoryNonDestructive(string srcDir, string destDir)
@@ -940,44 +1360,114 @@ namespace Start.Cli
         }
 
         // ------------------------------------------------------------------
-        // 7. update
+        // 7. update (universal 1-command update with PATH & .lic safety)
         // ------------------------------------------------------------------
-        public static CommandOutput Update(HubEnvironment env, string[] args)
+        public static async Task<CommandOutput> UpdateAsync(HubEnvironment env, string[] args)
         {
             var apply = HasFlag(args, "--apply");
             var filter = FirstPositional(args);
-            var targets = string.IsNullOrWhiteSpace(filter) || filter == "--all"
-                ? Catalog.Products
-                : new[] { Catalog.FindProduct(filter) }.Where(x => x != null).ToArray();
+            var updateAll = string.IsNullOrWhiteSpace(filter) ||
+                string.Equals(filter, "--all", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(filter, "all", StringComparison.OrdinalIgnoreCase);
 
-            if (targets.Length == 0)
-                return Error(2, "update", "Unknown CLI: " + filter, new[] { "codyte update --all" });
+            var targets = new List<ProductSpec>();
+            if (updateAll)
+            {
+                targets.Add(Catalog.HubProduct);
+                targets.AddRange(Catalog.Products);
+            }
+            else if (string.Equals(filter, "codyte", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(filter, "codyte-cli", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(filter, "hub", StringComparison.OrdinalIgnoreCase))
+            {
+                targets.Add(Catalog.HubProduct);
+            }
+            else
+            {
+                var single = Catalog.FindProduct(filter);
+                if (single == null)
+                    return Error(2, "update", "Unknown CLI: " + filter, new[] { "codyte update --all" });
+                targets.Add(single);
+            }
 
             var results = new List<object>();
             var anyFail = false;
 
             foreach (var p in targets)
             {
-                var dir = env.ResolveProductInstallDir(p);
-                var updater = Path.Combine(dir, "scripts", "cli-update.ps1");
-                if (!File.Exists(updater))
+                if (string.Equals(p.Id, Catalog.HubProduct.Id, StringComparison.OrdinalIgnoreCase))
                 {
-                    results.Add(new { id = p.Id, status = "skipped", reason = "cli-update.ps1 not found" });
+                    var hubRes = await UpdateCodyteSelfAsync(env, apply).ConfigureAwait(false);
+                    if (hubRes.Failed) anyFail = true;
+                    results.Add(hubRes.Item);
                     continue;
                 }
 
-                var psArgs = apply
-                    ? new[] { "-NoProfile", "-File", updater, "--apply" }
-                    : new[] { "-NoProfile", "-File", updater };
-
-                var r = env.RunProcess("pwsh", psArgs, dir);
-                if (r.ExitCode != 0) anyFail = true;
-                results.Add(new
+                var dir = env.ResolveProductInstallDir(p);
+                var cmd = FindInstalledCommand(env, p, dir);
+                if (!Directory.Exists(dir) || string.IsNullOrEmpty(cmd))
                 {
-                    id = p.Id,
-                    status = r.ExitCode == 0 ? (apply ? "updated" : "checked") : "error",
-                    exitCode = r.ExitCode
-                });
+                    results.Add(new
+                    {
+                        id = p.Id,
+                        currentVersion = (string)null,
+                        latestVersion = (string)null,
+                        status = "skipped",
+                        reason = "not-installed",
+                        pathPreserved = true
+                    });
+                    continue;
+                }
+
+                var updater = Path.Combine(dir, "scripts", "cli-update.ps1");
+                if (p.Commercial && File.Exists(updater))
+                {
+                    var localMeta = ReadInstalledMeta(dir);
+                    var psArgs = apply
+                        ? new[] { "-NoProfile", "-File", updater, "--apply" }
+                        : new[] { "-NoProfile", "-File", updater };
+
+                    var r = env.RunProcess("pwsh", psArgs, dir);
+                    if (r.ExitCode != 0) anyFail = true;
+                    string latestVer = null;
+                    string status = r.ExitCode == 0 ? (apply ? "updated" : "update-available") : "error";
+                    if (r.ExitCode == 0 && !string.IsNullOrWhiteSpace(r.StdOut))
+                    {
+                        try
+                        {
+                            using (var doc = JsonDocument.Parse(r.StdOut.Trim()))
+                            {
+                                if (doc.RootElement.TryGetProperty("latestVersion", out var lv)) latestVer = lv.GetString();
+                                else if (doc.RootElement.TryGetProperty("version", out var v)) latestVer = v.GetString();
+                                if (doc.RootElement.TryGetProperty("status", out var st))
+                                {
+                                    var stVal = st.GetString();
+                                    if (stVal == "up-to-date" || stVal == "update-available" || stVal == "updated")
+                                        status = stVal;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+
+                    results.Add(new
+                    {
+                        id = p.Id,
+                        currentVersion = localMeta.Version,
+                        latestVersion = latestVer,
+                        status,
+                        exitCode = r.ExitCode,
+                        via = "cli-update.ps1",
+                        pathPreserved = true
+                    });
+                    continue;
+                }
+
+                // Fallback for commercial CLIs without cli-update.ps1 AND free Proj-CLI:
+                // check latest.json SHA-256, download/extract preserving .lic files, and sync skills/rules.
+                var prodRes = await UpdateProductViaManifestAsync(env, p, dir, apply).ConfigureAwait(false);
+                if (prodRes.Failed) anyFail = true;
+                results.Add(prodRes.Item);
             }
 
             return new CommandOutput
@@ -988,9 +1478,513 @@ namespace Start.Cli
                     ok = !anyFail,
                     verb = "update",
                     dryRun = !apply,
+                    pathPreserved = true,
                     items = results
                 }
             };
+        }
+
+        private static async Task<(object Item, bool Failed)> UpdateCodyteSelfAsync(HubEnvironment env, bool apply)
+        {
+            var currentVer = Catalog.HubVersion;
+            var latestUrl = env.SiteBaseUrl + Catalog.HubProduct.LatestPath;
+            var pkgUrl = env.SiteBaseUrl + Catalog.HubProduct.PackagePath;
+
+            try
+            {
+                var latestJson = await env.Http.GetStringAsync(latestUrl).ConfigureAwait(false);
+                string latestVer = null;
+                string expectedSha = null;
+                using (var doc = JsonDocument.Parse(latestJson))
+                {
+                    if (doc.RootElement.TryGetProperty("version", out var v)) latestVer = v.GetString()?.Trim();
+                    if (doc.RootElement.TryGetProperty("sha256", out var s)) expectedSha = s.GetString()?.Trim();
+                    if (doc.RootElement.TryGetProperty("zipUrl", out var zu) && !string.IsNullOrWhiteSpace(zu.GetString()))
+                        pkgUrl = zu.GetString();
+                    else if (doc.RootElement.TryGetProperty("url", out var u) && !string.IsNullOrWhiteSpace(u.GetString()))
+                        pkgUrl = u.GetString();
+                }
+
+                if (!string.IsNullOrWhiteSpace(latestVer) && string.Equals(currentVer, latestVer, StringComparison.OrdinalIgnoreCase))
+                {
+                    return (new
+                    {
+                        id = "codyte",
+                        currentVersion = currentVer,
+                        latestVersion = latestVer,
+                        status = "up-to-date",
+                        pathPreserved = true
+                    }, false);
+                }
+
+                if (!apply)
+                {
+                    return (new
+                    {
+                        id = "codyte",
+                        currentVersion = currentVer,
+                        latestVersion = latestVer ?? "unknown",
+                        status = "update-available",
+                        pathPreserved = true
+                    }, false);
+                }
+
+                if (string.IsNullOrWhiteSpace(expectedSha))
+                    throw new InvalidOperationException("codyte latest.json missing required sha256 field");
+
+                var zipBytes = await env.Http.GetByteArrayAsync(pkgUrl).ConfigureAwait(false);
+                var actualSha = ComputeSha256Hex(zipBytes);
+                if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("SHA-256 mismatch for codyte");
+
+                var hubDir = env.ResolveHubInstallDir();
+                Directory.CreateDirectory(env.ScratchDir);
+                var tmpZip = Path.Combine(env.ScratchDir, "codyte-update-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
+                File.WriteAllBytes(tmpZip, zipBytes);
+
+                var staged = false;
+                string stagedDir = null;
+                try
+                {
+                    Directory.CreateDirectory(hubDir);
+                    try
+                    {
+                        ExtractZipSafe(tmpZip, hubDir);
+                        WriteInstalledMeta(hubDir, latestVer ?? "unknown", actualSha);
+                    }
+                    catch (IOException)
+                    {
+                        // Running codyte.exe is locked on Windows: stage cleanly without clobbering.
+                        staged = true;
+                        stagedDir = Path.Combine(hubDir, ".pending-update");
+                        Directory.CreateDirectory(stagedDir);
+                        ExtractZipSafe(tmpZip, stagedDir);
+                    }
+                }
+                finally
+                {
+                    try { File.Delete(tmpZip); } catch { }
+                }
+
+                return (new
+                {
+                    id = "codyte",
+                    currentVersion = currentVer,
+                    latestVersion = latestVer ?? "unknown",
+                    status = "updated",
+                    sha256 = actualSha,
+                    staged,
+                    stagedDir,
+                    pathPreserved = true
+                }, false);
+            }
+            catch (Exception ex)
+            {
+                return (new
+                {
+                    id = "codyte",
+                    currentVersion = currentVer,
+                    latestVersion = (string)null,
+                    status = "error",
+                    error = ex.Message,
+                    pathPreserved = true
+                }, true);
+            }
+        }
+
+        private static async Task<(object Item, bool Failed)> UpdateProductViaManifestAsync(
+            HubEnvironment env,
+            ProductSpec p,
+            string dir,
+            bool apply)
+        {
+            var localMeta = ReadInstalledMeta(dir);
+            var latestUrl = env.SiteBaseUrl + p.LatestPath;
+            var pkgUrl = env.SiteBaseUrl + p.PackagePath;
+
+            try
+            {
+                var latestJson = await env.Http.GetStringAsync(latestUrl).ConfigureAwait(false);
+                string latestVer = null;
+                string expectedSha = null;
+                using (var doc = JsonDocument.Parse(latestJson))
+                {
+                    if (doc.RootElement.TryGetProperty("version", out var v)) latestVer = v.GetString()?.Trim();
+                    if (doc.RootElement.TryGetProperty("sha256", out var s)) expectedSha = s.GetString()?.Trim();
+                    if (doc.RootElement.TryGetProperty("zipUrl", out var zu) && !string.IsNullOrWhiteSpace(zu.GetString()))
+                        pkgUrl = zu.GetString();
+                    else if (doc.RootElement.TryGetProperty("url", out var u) && !string.IsNullOrWhiteSpace(u.GetString()))
+                        pkgUrl = u.GetString();
+                }
+
+                var shaMatches = !string.IsNullOrWhiteSpace(localMeta.Sha256) &&
+                    !string.IsNullOrWhiteSpace(expectedSha) &&
+                    string.Equals(localMeta.Sha256, expectedSha, StringComparison.OrdinalIgnoreCase);
+                var verMatches = !string.IsNullOrWhiteSpace(localMeta.Version) &&
+                    !string.IsNullOrWhiteSpace(latestVer) &&
+                    string.Equals(localMeta.Version, latestVer, StringComparison.OrdinalIgnoreCase);
+
+                if (shaMatches || (verMatches && string.IsNullOrWhiteSpace(localMeta.Sha256)))
+                {
+                    return (new
+                    {
+                        id = p.Id,
+                        currentVersion = localMeta.Version,
+                        latestVersion = latestVer,
+                        status = "up-to-date",
+                        pathPreserved = true
+                    }, false);
+                }
+
+                if (!apply)
+                {
+                    return (new
+                    {
+                        id = p.Id,
+                        currentVersion = localMeta.Version,
+                        latestVersion = latestVer ?? "unknown",
+                        status = "update-available",
+                        pathPreserved = true
+                    }, false);
+                }
+
+                if (string.IsNullOrWhiteSpace(expectedSha))
+                    throw new InvalidOperationException("latest.json missing required sha256 field");
+
+                var zipBytes = await env.Http.GetByteArrayAsync(pkgUrl).ConfigureAwait(false);
+                var actualSha = ComputeSha256Hex(zipBytes);
+                if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("SHA-256 mismatch for " + p.Id);
+
+                // Preserve any .lic files in dir across extraction.
+                var licBackups = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                if (Directory.Exists(dir))
+                {
+                    foreach (var licFile in Directory.GetFiles(dir, "*.lic"))
+                    {
+                        try { licBackups[licFile] = File.ReadAllBytes(licFile); } catch { }
+                    }
+                }
+
+                Directory.CreateDirectory(env.ScratchDir);
+                var tmpZip = Path.Combine(env.ScratchDir, p.Id + "-upd-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
+                File.WriteAllBytes(tmpZip, zipBytes);
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    ExtractZipSafe(tmpZip, dir);
+                }
+                finally
+                {
+                    try { File.Delete(tmpZip); } catch { }
+                    foreach (var kv in licBackups)
+                    {
+                        try { File.WriteAllBytes(kv.Key, kv.Value); } catch { }
+                    }
+                }
+
+                WriteInstalledMeta(dir, latestVer ?? "unknown", actualSha);
+                EnsureShim(env, p, dir);
+
+                if (File.Exists(Path.Combine(dir, "SKILL.md")))
+                    SyncProductToAgentHosts(env, p, dir, apply: true, hostFilter: null);
+
+                return (new
+                {
+                    id = p.Id,
+                    currentVersion = localMeta.Version,
+                    latestVersion = latestVer ?? "unknown",
+                    status = "updated",
+                    sha256 = actualSha,
+                    licensesPreserved = licBackups.Count,
+                    pathPreserved = true
+                }, false);
+            }
+            catch (Exception ex)
+            {
+                return (new
+                {
+                    id = p.Id,
+                    currentVersion = localMeta.Version,
+                    latestVersion = (string)null,
+                    status = "error",
+                    error = ex.Message,
+                    pathPreserved = true
+                }, true);
+            }
+        }
+
+        private static void WriteInstalledMeta(string dir, string version, string sha256)
+        {
+            try
+            {
+                var path = Path.Combine(dir, ".codyte-installed.json");
+                var json = Serialize(new { version, sha256, updatedAtUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture) });
+                File.WriteAllText(path, json, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private static (string Version, string Sha256) ReadInstalledMeta(string dir)
+        {
+            try
+            {
+                var metaPath = Path.Combine(dir, ".codyte-installed.json");
+                if (File.Exists(metaPath))
+                {
+                    using (var doc = JsonDocument.Parse(File.ReadAllText(metaPath, Encoding.UTF8)))
+                    {
+                        var ver = doc.RootElement.TryGetProperty("version", out var v) ? v.GetString() : null;
+                        var sha = doc.RootElement.TryGetProperty("sha256", out var s) ? s.GetString() : null;
+                        return (ver, sha);
+                    }
+                }
+                var verTxt = Path.Combine(dir, "version.txt");
+                if (File.Exists(verTxt))
+                    return (File.ReadAllText(verTxt, Encoding.UTF8).Trim(), null);
+            }
+            catch { }
+            return (null, null);
+        }
+
+        // ------------------------------------------------------------------
+        // 7b. bench (A5 · shim vs daemon A/B benchmark)
+        // ------------------------------------------------------------------
+        public static Task<CommandOutput> BenchAsync(HubEnvironment env, string[] args)
+        {
+            var targetArg = FirstPositional(args);
+            var product = Catalog.FindProduct(targetArg);
+            if (product == null)
+            {
+                return Task.FromResult(Error(2, "bench",
+                    "Specify a valid CLI: cad, tia, revit, solid, codesys, elipse, or proj.",
+                    new[] { "codyte bench tia --runs 3 --args \"info\" --compare shim,daemon" }));
+            }
+
+            var dryRun = HasFlag(args, "--dry-run");
+            var runs = 3;
+            var runsRaw = GetOption(args, "--runs");
+            if (!string.IsNullOrWhiteSpace(runsRaw) && int.TryParse(runsRaw.Trim(), out var parsedRuns))
+                runs = Math.Max(1, Math.Min(50, parsedRuns));
+
+            var rawArgsOpt = GetOption(args, "--args");
+            var cliArgs = !string.IsNullOrWhiteSpace(rawArgsOpt)
+                ? SplitCommandArgs(rawArgsOpt)
+                : SplitCommandArgs(string.IsNullOrWhiteSpace(product.BootVerb) ? "env" : product.BootVerb);
+
+            var compareRaw = GetOption(args, "--compare") ?? "shim,daemon";
+            var transports = compareRaw
+                .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(t => t.Trim().ToLowerInvariant())
+                .Where(t => t == "shim" || t == "daemon")
+                .Distinct()
+                .ToArray();
+            if (transports.Length == 0)
+                transports = new[] { "shim", "daemon" };
+
+            var launch = McpServer.ResolveCliLaunch(env, product);
+            var pipeName = CliDaemon.ResolvePipeName(product.Command, env.GetEnv);
+
+            if (dryRun)
+            {
+                return Task.FromResult(new CommandOutput
+                {
+                    ExitCode = 0,
+                    Payload = new
+                    {
+                        ok = true,
+                        verb = "bench",
+                        dryRun = true,
+                        cli = product.Id,
+                        runs,
+                        args = cliArgs,
+                        compare = transports,
+                        shimTarget = launch?.FileName,
+                        daemonPipe = pipeName,
+                        daemonAvailable = CliDaemonClient.IsPipeAvailable(pipeName)
+                    }
+                });
+            }
+
+            var report = new Dictionary<string, object>(StringComparer.Ordinal);
+            double? shimMedian = null;
+            double? daemonMedian = null;
+            var exitCodesSeen = new HashSet<int>();
+
+            foreach (var transport in transports)
+            {
+                if (transport == "shim")
+                {
+                    if (launch == null)
+                    {
+                        report["shim"] = new { available = false, reason = product.Name + " is not installed." };
+                        continue;
+                    }
+
+                    var samples = new List<object>();
+                    var totals = new List<double>();
+                    var succeeded = 0;
+                    var failed = 0;
+                    var fullArgs = launch.PrefixArgs.Concat(cliArgs).ToArray();
+
+                    for (var i = 1; i <= runs; i++)
+                    {
+                        var sw = Stopwatch.StartNew();
+                        var pr = env.RunProcess(launch.FileName, fullArgs, Environment.CurrentDirectory);
+                        sw.Stop();
+                        var totalMs = Math.Round(sw.Elapsed.TotalMilliseconds, 2);
+                        totals.Add(totalMs);
+                        if (pr.ExitCode == 0) succeeded++; else failed++;
+                        exitCodesSeen.Add(pr.ExitCode);
+                        samples.Add(new
+                        {
+                            run = i,
+                            ok = pr.ExitCode == 0,
+                            exitCode = pr.ExitCode,
+                            connectMs = 0.0,
+                            execMs = totalMs,
+                            totalMs
+                        });
+                    }
+
+                    var stats = ComputeStats(totals);
+                    shimMedian = stats.Median;
+                    report["shim"] = new
+                    {
+                        available = true,
+                        runs,
+                        succeeded,
+                        failed,
+                        minMs = stats.Min,
+                        medianMs = stats.Median,
+                        maxMs = stats.Max,
+                        meanMs = stats.Mean,
+                        samples
+                    };
+                }
+                else if (transport == "daemon")
+                {
+                    if (!CliDaemonClient.IsPipeAvailable(pipeName))
+                    {
+                        report["daemon"] = new { available = false, pipe = pipeName, reason = "Daemon pipe not running." };
+                        continue;
+                    }
+
+                    var samples = new List<object>();
+                    var totals = new List<double>();
+                    var succeeded = 0;
+                    var failed = 0;
+                    int? daemonPid = null;
+                    var hostEnv = CliDaemon.CaptureHostEnv(product.Command, env.GetEnv);
+
+                    for (var i = 1; i <= runs; i++)
+                    {
+                        var req = new CliDaemonRequest
+                        {
+                            Version = CliDaemon.ProtocolVersion,
+                            Op = "run",
+                            RequestId = Guid.NewGuid().ToString("N").Substring(0, 12),
+                            Args = cliArgs,
+                            Cwd = Environment.CurrentDirectory,
+                            Env = hostEnv
+                        };
+                        var sw = Stopwatch.StartNew();
+                        var sr = CliDaemonClient.TrySendDetailed(pipeName, req, CliDaemon.DefaultConnectTimeoutMs, 0, 30000);
+                        sw.Stop();
+                        var totalMs = Math.Round(sw.Elapsed.TotalMilliseconds, 2);
+                        var ok = sr.Status == CliDaemonSendStatus.Completed && sr.Response != null && sr.Response.Ok && sr.Response.ExitCode == 0;
+                        var exitCode = sr.Response != null ? sr.Response.ExitCode : (sr.Status == CliDaemonSendStatus.ExecTimeout ? 124 : 1);
+                        if (sr.Response != null && sr.Response.DaemonPid > 0)
+                            daemonPid = sr.Response.DaemonPid;
+                        totals.Add(totalMs);
+                        if (ok) succeeded++; else failed++;
+                        exitCodesSeen.Add(exitCode);
+                        samples.Add(new
+                        {
+                            run = i,
+                            ok,
+                            exitCode,
+                            connectMs = (double)sr.ConnectMs,
+                            queueMs = sr.QueueMs >= 0 ? (double?)sr.QueueMs : null,
+                            execMs = (double)sr.ExecMs,
+                            totalMs
+                        });
+                    }
+
+                    var stats = ComputeStats(totals);
+                    daemonMedian = stats.Median;
+                    report["daemon"] = new
+                    {
+                        available = true,
+                        pipe = pipeName,
+                        daemonPid,
+                        runs,
+                        succeeded,
+                        failed,
+                        minMs = stats.Min,
+                        medianMs = stats.Median,
+                        maxMs = stats.Max,
+                        meanMs = stats.Mean,
+                        samples
+                    };
+                }
+            }
+
+            double? speedup = (shimMedian.HasValue && daemonMedian.HasValue && daemonMedian.Value > 0)
+                ? (double?)Math.Round(shimMedian.Value / daemonMedian.Value, 2)
+                : null;
+
+            return Task.FromResult(new CommandOutput
+            {
+                ExitCode = 0,
+                Payload = new
+                {
+                    ok = true,
+                    verb = "bench",
+                    dryRun = false,
+                    cli = product.Id,
+                    runs,
+                    args = cliArgs,
+                    compare = transports,
+                    speedup,
+                    parityOk = exitCodesSeen.Count <= 1,
+                    results = report
+                }
+            });
+        }
+
+        private static (double Min, double Median, double Max, double Mean) ComputeStats(List<double> values)
+        {
+            if (values == null || values.Count == 0) return (0, 0, 0, 0);
+            var sorted = values.OrderBy(v => v).ToArray();
+            var min = sorted[0];
+            var max = sorted[sorted.Length - 1];
+            var median = (sorted.Length % 2 == 1)
+                ? sorted[sorted.Length / 2]
+                : Math.Round((sorted[sorted.Length / 2 - 1] + sorted[sorted.Length / 2]) / 2.0, 2);
+            var mean = Math.Round(sorted.Average(), 2);
+            return (min, median, max, mean);
+        }
+
+        private static string[] SplitCommandArgs(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return Array.Empty<string>();
+            var list = new List<string>();
+            var sb = new StringBuilder();
+            var inQuotes = false;
+            for (var i = 0; i < raw.Length; i++)
+            {
+                var c = raw[i];
+                if (c == '"') { inQuotes = !inQuotes; continue; }
+                if (char.IsWhiteSpace(c) && !inQuotes)
+                {
+                    if (sb.Length > 0) { list.Add(sb.ToString()); sb.Clear(); }
+                    continue;
+                }
+                sb.Append(c);
+            }
+            if (sb.Length > 0) list.Add(sb.ToString());
+            return list.ToArray();
         }
 
         // ------------------------------------------------------------------
@@ -1102,6 +2096,806 @@ namespace Start.Cli
         }
 
         // ------------------------------------------------------------------
+        // 10b. profile (.codyte.json project session profile)
+        // ------------------------------------------------------------------
+        public static CommandOutput Profile(HubEnvironment env, string[] args)
+        {
+            var sub = FirstPositional(args) ?? "show";
+            var dirOpt = GetOption(args, "--dir");
+            var targetDir = string.IsNullOrWhiteSpace(dirOpt)
+                ? Directory.GetCurrentDirectory()
+                : Path.GetFullPath(dirOpt);
+            var apply = HasFlag(args, "--apply");
+            var force = HasFlag(args, "--force");
+
+            if (string.Equals(sub, "show", StringComparison.OrdinalIgnoreCase))
+            {
+                var loaded = ProjectProfile.LoadFromDir(targetDir);
+                if (!loaded.Found)
+                {
+                    return new CommandOutput
+                    {
+                        ExitCode = 0,
+                        Payload = new
+                        {
+                            ok = true,
+                            verb = "profile",
+                            subcommand = "show",
+                            found = false,
+                            searchDir = targetDir,
+                            next = new[] { "codyte profile init --dir \"" + targetDir + "\" --apply" }
+                        }
+                    };
+                }
+
+                if (!string.IsNullOrEmpty(loaded.ParseError))
+                {
+                    return new CommandOutput
+                    {
+                        ExitCode = 1,
+                        Payload = new
+                        {
+                            ok = false,
+                            verb = "profile",
+                            subcommand = "show",
+                            found = true,
+                            path = loaded.Path,
+                            error = "Invalid .codyte.json: " + loaded.ParseError
+                        }
+                    };
+                }
+
+                return new CommandOutput
+                {
+                    ExitCode = 0,
+                    Payload = new
+                    {
+                        ok = true,
+                        verb = "profile",
+                        subcommand = "show",
+                        found = true,
+                        path = loaded.Path,
+                        profile = loaded.Profile
+                    }
+                };
+            }
+
+            if (string.Equals(sub, "init", StringComparison.OrdinalIgnoreCase))
+            {
+                var outPath = Path.Combine(targetDir, ProjectProfile.FileName);
+                var exists = File.Exists(outPath);
+                var template = ProjectProfile.CreateTemplate(env, targetDir);
+
+                if (exists && !force)
+                {
+                    return new CommandOutput
+                    {
+                        ExitCode = 0,
+                        Payload = new
+                        {
+                            ok = true,
+                            verb = "profile",
+                            subcommand = "init",
+                            dryRun = !apply,
+                            exists = true,
+                            action = apply ? "skipped-exists" : "already-exists",
+                            path = outPath,
+                            message = ".codyte.json already exists; pass --force to overwrite.",
+                            next = new[] { "codyte profile show --dir \"" + targetDir + "\"", "codyte profile init --dir \"" + targetDir + "\" --apply --force" }
+                        }
+                    };
+                }
+
+                if (!apply)
+                {
+                    return new CommandOutput
+                    {
+                        ExitCode = 0,
+                        Payload = new
+                        {
+                            ok = true,
+                            verb = "profile",
+                            subcommand = "init",
+                            dryRun = true,
+                            exists,
+                            path = outPath,
+                            template,
+                            next = new[] { "codyte profile init --dir \"" + targetDir + "\" --apply" }
+                        }
+                    };
+                }
+
+                Directory.CreateDirectory(targetDir);
+                File.WriteAllText(outPath, ProjectProfile.SerializeTemplate(template), new UTF8Encoding(false));
+                return new CommandOutput
+                {
+                    ExitCode = 0,
+                    Payload = new
+                    {
+                        ok = true,
+                        verb = "profile",
+                        subcommand = "init",
+                        dryRun = false,
+                        action = exists ? "overwritten" : "created",
+                        path = outPath,
+                        profile = template,
+                        next = new[] { "codyte profile validate --dir \"" + targetDir + "\"" }
+                    }
+                };
+            }
+
+            if (string.Equals(sub, "validate", StringComparison.OrdinalIgnoreCase))
+            {
+                var loaded = ProjectProfile.LoadFromDir(targetDir);
+                if (!loaded.Found)
+                {
+                    return new CommandOutput
+                    {
+                        ExitCode = 1,
+                        Payload = new
+                        {
+                            ok = false,
+                            verb = "profile",
+                            subcommand = "validate",
+                            found = false,
+                            valid = false,
+                            issues = new[]
+                            {
+                                new { severity = "error", field = "file", value = ProjectProfile.FileName, message = ".codyte.json not found walking up from " + targetDir }
+                            },
+                            next = new[] { "codyte profile init --dir \"" + targetDir + "\" --apply" }
+                        }
+                    };
+                }
+
+                if (!string.IsNullOrEmpty(loaded.ParseError))
+                {
+                    return new CommandOutput
+                    {
+                        ExitCode = 1,
+                        Payload = new
+                        {
+                            ok = false,
+                            verb = "profile",
+                            subcommand = "validate",
+                            found = true,
+                            path = loaded.Path,
+                            valid = false,
+                            issues = new[]
+                            {
+                                new { severity = "error", field = "json", value = (string)null, message = loaded.ParseError }
+                            }
+                        }
+                    };
+                }
+
+                var issues = ProjectProfile.Validate(loaded.Path, loaded.Profile);
+                var valid = !issues.Any(i => string.Equals(i.Severity, "error", StringComparison.OrdinalIgnoreCase));
+                return new CommandOutput
+                {
+                    ExitCode = valid ? 0 : 1,
+                    Payload = new
+                    {
+                        ok = valid,
+                        verb = "profile",
+                        subcommand = "validate",
+                        found = true,
+                        path = loaded.Path,
+                        valid,
+                        issueCount = issues.Count,
+                        issues = issues.Select(i => new { severity = i.Severity, field = i.Field, value = i.Value, message = i.Message }).ToArray()
+                    }
+                };
+            }
+
+            return Error(2, "profile", "Unknown profile subcommand: " + sub + " (use init, show, or validate).",
+                new[] { "codyte profile show", "codyte profile init --apply", "codyte profile validate" });
+        }
+
+        // ------------------------------------------------------------------
+        // 10c. trace (cross-discipline end-to-end tag tracer)
+        // ------------------------------------------------------------------
+        private sealed class DisciplineTraceResult
+        {
+            public string Discipline { get; set; }
+            public string Cli { get; set; }
+            public bool Available { get; set; }
+            public string Status { get; set; } // "ok" | "not-installed" | "offline"
+            public int MatchCount { get; set; }
+            public List<string> Matches { get; set; } = new List<string>();
+            public List<string> Unresolved { get; set; } = new List<string>();
+            public string Error { get; set; }
+        }
+
+        public static CommandOutput Trace(HubEnvironment env, string[] args)
+        {
+            var tag = FirstPositional(args);
+            if (string.IsNullOrWhiteSpace(tag))
+            {
+                return Error(2, "trace", "Missing required <tag> argument.",
+                    new[] { "codyte trace FT-101 --dir ." });
+            }
+
+            var dirOpt = GetOption(args, "--dir");
+            var workDir = string.IsNullOrWhiteSpace(dirOpt)
+                ? Directory.GetCurrentDirectory()
+                : Path.GetFullPath(dirOpt);
+            var dbOpt = GetOption(args, "--db");
+            var dryRun = HasFlag(args, "--dry-run");
+
+            var profileLoad = ProjectProfile.LoadFromDir(workDir);
+            var profile = (profileLoad.Found && string.IsNullOrEmpty(profileLoad.ParseError)) ? profileLoad.Profile : null;
+            var workerMajor = profile?.WorkerMajor ?? McpServer.ResolveWorkerMajor(env, "tia");
+
+            string resolvedDb = dbOpt;
+            if (string.IsNullOrWhiteSpace(resolvedDb))
+            {
+                var candidateDbs = new List<string> { Path.Combine(workDir, "proj.db") };
+                if (profile?.DocRoots != null && profileLoad.Path != null)
+                {
+                    var profileBase = Path.GetDirectoryName(profileLoad.Path) ?? workDir;
+                    foreach (var dr in profile.DocRoots)
+                    {
+                        if (string.IsNullOrWhiteSpace(dr)) continue;
+                        var drFull = Path.IsPathRooted(dr) ? dr : Path.GetFullPath(Path.Combine(profileBase, dr));
+                        candidateDbs.Add(Path.Combine(drFull, "proj.db"));
+                    }
+                }
+                resolvedDb = candidateDbs.FirstOrDefault(File.Exists);
+            }
+
+            var projSpec = Catalog.FindProduct("proj");
+            var tiaSpec = Catalog.FindProduct("tia");
+            var cadSpec = Catalog.FindProduct("cad");
+            var elipseSpec = Catalog.FindProduct("elipse");
+
+            var projLaunch = McpServer.ResolveCliLaunch(env, projSpec);
+            var tiaLaunch = McpServer.ResolveCliLaunch(env, tiaSpec);
+            var cadLaunch = McpServer.ResolveCliLaunch(env, cadSpec);
+            var elipseLaunch = McpServer.ResolveCliLaunch(env, elipseSpec);
+
+            var projArgs = string.IsNullOrWhiteSpace(resolvedDb)
+                ? new[] { "tag", tag }
+                : new[] { "tag", tag, "--db", resolvedDb };
+            var tiaArgs = new[] { "search", tag };
+            var cadArgs = new[] { "search", tag };
+            var elipseArgs = new[] { "search", tag };
+
+            if (dryRun)
+            {
+                return new CommandOutput
+                {
+                    ExitCode = 0,
+                    Payload = new
+                    {
+                        ok = true,
+                        verb = "trace",
+                        dryRun = true,
+                        tag,
+                        workDir,
+                        profilePath = profileLoad.Found ? profileLoad.Path : null,
+                        workerMajor,
+                        db = resolvedDb,
+                        docRoots = profile?.DocRoots ?? Array.Empty<string>(),
+                        approvedSources = profile?.ApprovedSources ?? Array.Empty<string>(),
+                        plan = new object[]
+                        {
+                            new { discipline = "docs", cli = "proj", installed = projLaunch != null, args = projArgs },
+                            new { discipline = "cad", cli = "cad", installed = cadLaunch != null, args = cadArgs },
+                            new { discipline = "plc", cli = "tia", installed = tiaLaunch != null, args = tiaArgs },
+                            new { discipline = "hmi", cli = "elipse", installed = elipseLaunch != null, args = elipseArgs }
+                        }
+                    }
+                };
+            }
+
+            var docsRes = RunTraceDiscipline(env, "docs", "proj", projLaunch, projArgs, workDir);
+            var cadRes = RunTraceDiscipline(env, "cad", "cad", cadLaunch, cadArgs, workDir);
+            var plcRes = RunTraceDiscipline(env, "plc", "tia", tiaLaunch, tiaArgs, workDir);
+            var hmiRes = RunTraceDiscipline(env, "hmi", "elipse", elipseLaunch, elipseArgs, workDir);
+
+            var brokenLinks = new List<object>();
+
+            var docsReachable = docsRes.Status == "ok";
+            var plcReachable = plcRes.Status == "ok";
+            var hmiReachable = hmiRes.Status == "ok";
+            var cadReachable = cadRes.Status == "ok";
+
+            var totalDocsHits = docsRes.MatchCount + cadRes.MatchCount;
+
+            if (docsReachable && plcReachable)
+            {
+                if (totalDocsHits > 0 && plcRes.MatchCount == 0)
+                    brokenLinks.Add(new { from = "docs", to = "plc", tag, reason = "Tag found in docs but missing in PLC (tia)." });
+                else if (plcRes.MatchCount > 0 && totalDocsHits == 0)
+                    brokenLinks.Add(new { from = "plc", to = "docs", tag, reason = "Tag found in PLC (tia) but missing in docs (proj)." });
+            }
+
+            if (plcReachable && hmiReachable)
+            {
+                if (plcRes.MatchCount > 0 && hmiRes.MatchCount == 0)
+                    brokenLinks.Add(new { from = "plc", to = "hmi", tag, reason = "Tag found in PLC (tia) but missing in HMI (elipse)." });
+                else if (hmiRes.MatchCount > 0 && plcRes.MatchCount == 0)
+                    brokenLinks.Add(new { from = "hmi", to = "plc", tag, reason = "Tag found in HMI (elipse) but missing in PLC (tia)." });
+            }
+
+            if (docsReachable && hmiReachable && !plcReachable)
+            {
+                if (totalDocsHits > 0 && hmiRes.MatchCount == 0)
+                    brokenLinks.Add(new { from = "docs", to = "hmi", tag, reason = "Tag found in docs but missing in HMI (elipse)." });
+            }
+
+            foreach (var d in new[] { docsRes, cadRes, plcRes, hmiRes })
+            {
+                foreach (var u in d.Unresolved.Take(5))
+                    brokenLinks.Add(new { from = d.Discipline, to = "unresolved", tag, reason = u });
+            }
+
+            var allDisciplines = new[] { docsRes, cadRes, plcRes, hmiRes };
+            var checkedCount = allDisciplines.Count(d => d.Status == "ok");
+            var hitDisciplines = allDisciplines.Count(d => d.Status == "ok" && d.MatchCount > 0);
+            var offlineOrMissing = allDisciplines
+                .Where(d => d.Status != "ok")
+                .Select(d => d.Discipline + ":" + d.Status)
+                .ToArray();
+
+            return new CommandOutput
+            {
+                ExitCode = 0,
+                Payload = new
+                {
+                    ok = true,
+                    verb = "trace",
+                    tag,
+                    profilePath = profileLoad.Found ? profileLoad.Path : null,
+                    approvedSources = profile?.ApprovedSources ?? Array.Empty<string>(),
+                    chain = new
+                    {
+                        docs = new
+                        {
+                            status = docsRes.Status,
+                            available = docsRes.Available,
+                            cli = "proj",
+                            db = resolvedDb,
+                            matchCount = docsRes.MatchCount,
+                            matches = docsRes.Matches,
+                            error = docsRes.Error,
+                            cad = new
+                            {
+                                status = cadRes.Status,
+                                available = cadRes.Available,
+                                matchCount = cadRes.MatchCount,
+                                matches = cadRes.Matches,
+                                error = cadRes.Error
+                            }
+                        },
+                        plc = new
+                        {
+                            status = plcRes.Status,
+                            available = plcRes.Available,
+                            cli = "tia",
+                            workerMajor,
+                            matchCount = plcRes.MatchCount,
+                            matches = plcRes.Matches,
+                            error = plcRes.Error
+                        },
+                        hmi = new
+                        {
+                            status = hmiRes.Status,
+                            available = hmiRes.Available,
+                            cli = "elipse",
+                            matchCount = hmiRes.MatchCount,
+                            matches = hmiRes.Matches,
+                            error = hmiRes.Error
+                        },
+                        brokenLinks,
+                        coverage = new
+                        {
+                            disciplinesChecked = checkedCount,
+                            disciplinesWithHits = hitDisciplines,
+                            disciplinesOfflineOrMissing = offlineOrMissing,
+                            ratio = checkedCount > 0 ? Math.Round((double)hitDisciplines / checkedCount, 2) : 0.0,
+                            complete = checkedCount > 0 && brokenLinks.Count == 0 && hitDisciplines == checkedCount
+                        }
+                    }
+                }
+            };
+        }
+
+        private static DisciplineTraceResult RunTraceDiscipline(
+            HubEnvironment env,
+            string discipline,
+            string cli,
+            McpServer.CliLaunchSpec launch,
+            string[] cliArgs,
+            string workDir)
+        {
+            if (launch == null)
+            {
+                return new DisciplineTraceResult
+                {
+                    Discipline = discipline,
+                    Cli = cli,
+                    Available = false,
+                    Status = "not-installed"
+                };
+            }
+
+            try
+            {
+                var fullArgs = launch.PrefixArgs.Concat(cliArgs).ToArray();
+                var pr = env.RunProcess(launch.FileName, fullArgs, workDir);
+                if (pr == null || pr.ExitCode != 0)
+                {
+                    var errText = string.IsNullOrWhiteSpace(pr?.StdErr)
+                        ? (string.IsNullOrWhiteSpace(pr?.StdOut) ? "exit code " + (pr?.ExitCode ?? -1) : TruncateInline(pr.StdOut.Trim(), 160))
+                        : TruncateInline(pr.StdErr.Trim(), 160);
+                    return new DisciplineTraceResult
+                    {
+                        Discipline = discipline,
+                        Cli = cli,
+                        Available = true,
+                        Status = "offline",
+                        Error = errText
+                    };
+                }
+
+                var result = new DisciplineTraceResult
+                {
+                    Discipline = discipline,
+                    Cli = cli,
+                    Available = true,
+                    Status = "ok"
+                };
+
+                ParseTraceMatches(pr.StdOut, result);
+                return result;
+            }
+            catch (Exception ex)
+            {
+                return new DisciplineTraceResult
+                {
+                    Discipline = discipline,
+                    Cli = cli,
+                    Available = true,
+                    Status = "offline",
+                    Error = TruncateInline(ex.Message, 160)
+                };
+            }
+        }
+
+        private static void ParseTraceMatches(string stdout, DisciplineTraceResult result)
+        {
+            var trimmed = (stdout ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(trimmed))
+                return;
+
+            const int MaxMatches = 6;
+            const int MaxItemChars = 160;
+
+            if ((trimmed.StartsWith("{") && trimmed.EndsWith("}")) || (trimmed.StartsWith("[") && trimmed.EndsWith("]")))
+            {
+                try
+                {
+                    using (var doc = JsonDocument.Parse(trimmed))
+                    {
+                        var root = doc.RootElement;
+                        if (root.ValueKind == JsonValueKind.Array)
+                        {
+                            result.MatchCount = root.GetArrayLength();
+                            foreach (var item in root.EnumerateArray().Take(MaxMatches))
+                                result.Matches.Add(TruncateInline(item.GetRawText(), MaxItemChars));
+                            return;
+                        }
+
+                        if (root.ValueKind == JsonValueKind.Object)
+                        {
+                            if (root.TryGetProperty("unresolved", out var unres) && unres.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var u in unres.EnumerateArray().Take(5))
+                                    result.Unresolved.Add(TruncateInline(u.ValueKind == JsonValueKind.String ? u.GetString() : u.GetRawText(), MaxItemChars));
+                            }
+                            if (root.TryGetProperty("brokenLinks", out var bl) && bl.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var b in bl.EnumerateArray().Take(5))
+                                    result.Unresolved.Add(TruncateInline(b.ValueKind == JsonValueKind.String ? b.GetString() : b.GetRawText(), MaxItemChars));
+                            }
+
+                            var arrayKeys = new[] { "matches", "hits", "items", "results", "records", "evidence", "tags", "blocks" };
+                            foreach (var key in arrayKeys)
+                            {
+                                if (root.TryGetProperty(key, out var arr) && arr.ValueKind == JsonValueKind.Array)
+                                {
+                                    result.MatchCount = arr.GetArrayLength();
+                                    foreach (var item in arr.EnumerateArray().Take(MaxMatches))
+                                        result.Matches.Add(TruncateInline(FormatMatchItem(item), MaxItemChars));
+                                    return;
+                                }
+                            }
+
+                            if (root.TryGetProperty("count", out var cnt) && cnt.ValueKind == JsonValueKind.Number && cnt.TryGetInt32(out var n))
+                            {
+                                result.MatchCount = n;
+                                if (n > 0)
+                                    result.Matches.Add(TruncateInline(trimmed, MaxItemChars));
+                                return;
+                            }
+
+                            if (root.TryGetProperty("found", out var foundProp) && foundProp.ValueKind == JsonValueKind.True)
+                            {
+                                result.MatchCount = 1;
+                                result.Matches.Add(TruncateInline(trimmed, MaxItemChars));
+                            }
+                            return;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // Plain text fallback: each non-empty line is a match.
+            var lines = trimmed.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            result.MatchCount = lines.Length;
+            foreach (var l in lines.Take(MaxMatches))
+                result.Matches.Add(TruncateInline(l.Trim(), MaxItemChars));
+        }
+
+        private static string FormatMatchItem(JsonElement item)
+        {
+            if (item.ValueKind == JsonValueKind.String)
+                return item.GetString() ?? string.Empty;
+            if (item.ValueKind != JsonValueKind.Object)
+                return item.GetRawText();
+
+            var parts = new List<string>();
+            foreach (var propName in new[] { "file", "source", "block", "tag", "name", "address", "page", "sheet", "line", "snippet" })
+            {
+                if (item.TryGetProperty(propName, out var v) && v.ValueKind != JsonValueKind.Null && v.ValueKind != JsonValueKind.Undefined)
+                {
+                    var s = v.ValueKind == JsonValueKind.String ? v.GetString() : v.GetRawText();
+                    if (!string.IsNullOrWhiteSpace(s))
+                        parts.Add(propName + "=" + s);
+                }
+            }
+            return parts.Count > 0 ? string.Join(" | ", parts) : item.GetRawText();
+        }
+
+        private static string TruncateInline(string text, int maxChars)
+        {
+            if (string.IsNullOrEmpty(text) || text.Length <= maxChars)
+                return text ?? string.Empty;
+            return text.Substring(0, Math.Max(0, maxChars - 3)) + "...";
+        }
+
+        // ------------------------------------------------------------------
+        // 10d. feedback (locally redacted feedback bundle, never auto-uploads)
+        // ------------------------------------------------------------------
+        public static async Task<CommandOutput> FeedbackAsync(HubEnvironment env, string[] args)
+        {
+            var apply = HasFlag(args, "--apply");
+            var dirOpt = GetOption(args, "--dir");
+            var workDir = string.IsNullOrWhiteSpace(dirOpt)
+                ? Directory.GetCurrentDirectory()
+                : Path.GetFullPath(dirOpt);
+            var outOpt = GetOption(args, "--out");
+            var outPath = string.IsNullOrWhiteSpace(outOpt)
+                ? Path.Combine(workDir, "codyte-feedback-draft.md")
+                : Path.GetFullPath(outOpt);
+            var benchCli = GetOption(args, "--bench");
+
+            var doctorOut = Doctor(env, Array.Empty<string>());
+            var profileLoad = ProjectProfile.LoadFromDir(workDir);
+            var profile = (profileLoad.Found && string.IsNullOrEmpty(profileLoad.ParseError)) ? profileLoad.Profile : null;
+            var workerMajor = profile?.WorkerMajor ?? McpServer.ResolveWorkerMajor(env, "tia");
+            var hosts = env.DetectAgentSkillRoots().Keys.OrderBy(x => x).ToArray();
+
+            var cliRows = new List<string>();
+            foreach (var p in Catalog.Products)
+            {
+                var dir = env.ResolveProductInstallDir(p);
+                var cmd = FindInstalledCommand(env, p, dir);
+                var installed = Directory.Exists(dir) && !string.IsNullOrEmpty(cmd);
+                var meta = installed ? ReadInstalledMeta(dir) : (Version: (string)null, Sha256: (string)null);
+                var licPath = env.ResolveLicensePath(p);
+                var hasLic = licPath != null && File.Exists(licPath);
+                var status = installed ? (!p.Commercial || hasLic ? "ready" : "needs-license") : "not-installed";
+                cliRows.Add(string.Format(CultureInfo.InvariantCulture,
+                    "| {0} | {1} | {2} | {3} |",
+                    p.Id,
+                    installed ? (meta.Version ?? "installed") : "-",
+                    status,
+                    p.Commercial ? (hasLic ? "yes" : "no") : "free"));
+            }
+
+            string benchSection = null;
+            if (!string.IsNullOrWhiteSpace(benchCli))
+            {
+                var benchOut = await BenchAsync(env, new[] { benchCli, "--runs", "3" }).ConfigureAwait(false);
+                var benchJson = Serialize(benchOut.Payload);
+                benchSection = "```json\n" + TruncateInline(benchJson, 1200) + "\n```";
+            }
+
+            var sb = new StringBuilder();
+            sb.AppendLine("# Codyte Hub Feedback Draft (Locally Redacted)");
+            sb.AppendLine();
+            sb.AppendLine("> Generated locally for human review. Codyte never auto-uploads feedback.");
+            sb.AppendLine();
+            sb.AppendLine("## Environment");
+            sb.AppendLine("- **Hub Version:** " + Catalog.HubVersion);
+            sb.AppendLine("- **OS:** " + Environment.OSVersion.VersionString);
+            sb.AppendLine("- **Runtime:** .NET " + Environment.Version);
+            sb.AppendLine("- **Timestamp (UTC):** " + DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+            sb.AppendLine("- **TIA Worker Major:** " + (workerMajor.HasValue ? "V" + workerMajor.Value.ToString(CultureInfo.InvariantCulture) : "auto/none"));
+            sb.AppendLine("- **Agent Hosts:** " + (hosts.Length > 0 ? string.Join(", ", hosts) : "none"));
+            sb.AppendLine("- **Project Dir:** " + workDir);
+            sb.AppendLine("- **Install Root:** " + env.InstallRoot);
+            if (profile != null)
+            {
+                sb.AppendLine("- **Profile Schema:** " + profile.Schema + " (`readOnly`: " + (profile.ReadOnly ? "true" : "false") + ")");
+            }
+            sb.AppendLine();
+            sb.AppendLine("## Installed CLIs");
+            sb.AppendLine("| CLI | Version | Status | Licensed |");
+            sb.AppendLine("|---|---|---|---|");
+            foreach (var row in cliRows)
+                sb.AppendLine(row);
+            sb.AppendLine();
+            sb.AppendLine("## Doctor Summary");
+            sb.AppendLine("```json");
+            sb.AppendLine(TruncateInline(Serialize(doctorOut.Payload), 2000));
+            sb.AppendLine("```");
+
+            if (!string.IsNullOrEmpty(benchSection))
+            {
+                sb.AppendLine();
+                sb.AppendLine("## Benchmark Summary (`" + benchCli + "`)");
+                sb.AppendLine(benchSection);
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("## Reproduction & Notes");
+            sb.AppendLine("- Describe observed behavior, expected behavior, and minimal steps.");
+
+            var redacted = RedactFeedbackText(sb.ToString(), env, workDir, out var redactionsApplied);
+            var preview = TruncateInline(redacted, 4500);
+
+            if (!apply)
+            {
+                return new CommandOutput
+                {
+                    ExitCode = 0,
+                    Payload = new
+                    {
+                        ok = true,
+                        verb = "feedback",
+                        dryRun = true,
+                        outPath,
+                        redactionsApplied,
+                        bytes = Encoding.UTF8.GetByteCount(redacted),
+                        preview,
+                        note = "Dry-run preview only. Pass --apply to write draft locally (never auto-uploads).",
+                        next = new[] { "codyte feedback --dir \"" + workDir + "\" --out \"" + outPath + "\" --apply" }
+                    }
+                };
+            }
+
+            var outDir = Path.GetDirectoryName(outPath);
+            if (!string.IsNullOrWhiteSpace(outDir))
+                Directory.CreateDirectory(outDir);
+            File.WriteAllText(outPath, redacted, new UTF8Encoding(false));
+
+            return new CommandOutput
+            {
+                ExitCode = 0,
+                Payload = new
+                {
+                    ok = true,
+                    verb = "feedback",
+                    dryRun = false,
+                    written = true,
+                    outPath,
+                    redactionsApplied,
+                    bytes = Encoding.UTF8.GetByteCount(redacted),
+                    preview,
+                    note = "Draft written locally for human review. Codyte never auto-uploads feedback."
+                }
+            };
+        }
+
+        internal static string RedactFeedbackText(string text, HubEnvironment env, string projectDir, out int redactionsApplied)
+        {
+            redactionsApplied = 0;
+            if (string.IsNullOrEmpty(text))
+                return string.Empty;
+
+            var result = text;
+
+            // Collect path replacements sorted by length descending so more specific paths match first.
+            var pathPairs = new List<(string Raw, string Token)>();
+            void AddPathVariants(string path, string token)
+            {
+                if (string.IsNullOrWhiteSpace(path)) return;
+                var full = Path.GetFullPath(path).TrimEnd('\\', '/');
+                if (full.Length < 3) return;
+                pathPairs.Add((full, token));
+                var fwd = full.Replace('\\', '/');
+                if (!string.Equals(fwd, full, StringComparison.Ordinal))
+                    pathPairs.Add((fwd, token));
+                var jsonEsc = full.Replace("\\", "\\\\");
+                if (!string.Equals(jsonEsc, full, StringComparison.Ordinal))
+                    pathPairs.Add((jsonEsc, token));
+            }
+
+            AddPathVariants(projectDir, "<PROJECT_DIR>");
+            if (!string.IsNullOrWhiteSpace(env?.UserProfileDir))
+                AddPathVariants(env.UserProfileDir, "<USER_HOME>");
+            var sysProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(sysProfile))
+                AddPathVariants(sysProfile, "<USER_HOME>");
+
+            foreach (var pair in pathPairs
+                .GroupBy(p => p.Raw, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .OrderByDescending(p => p.Raw.Length))
+            {
+                result = ReplaceCaseInsensitiveCount(result, pair.Raw, pair.Token, ref redactionsApplied);
+            }
+
+            // Generic Windows user profile path catch-all: C:\Users\<name> or C:/Users/<name> or C:\\Users\\<name>
+            var userPathRx = new Regex(@"(?i)[A-Z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)[^\\/\s""'`<>|,;}\]]+", RegexOptions.CultureInvariant);
+            var rxHits = 0;
+            result = userPathRx.Replace(result, m =>
+            {
+                rxHits++;
+                return "<USER_HOME>";
+            });
+            redactionsApplied += rxHits;
+
+            // Redact machine name and usernames (skip very short tokens < 3 chars).
+            var machine = Environment.MachineName;
+            if (!string.IsNullOrWhiteSpace(machine) && machine.Length >= 3)
+                result = ReplaceCaseInsensitiveCount(result, machine, "<MACHINE>", ref redactionsApplied);
+
+            var userNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(Environment.UserName) && Environment.UserName.Length >= 3)
+                userNames.Add(Environment.UserName);
+            if (!string.IsNullOrWhiteSpace(env?.UserProfileDir))
+            {
+                var leaf = Path.GetFileName(env.UserProfileDir.TrimEnd('\\', '/'));
+                if (!string.IsNullOrWhiteSpace(leaf) && leaf.Length >= 3 && !string.Equals(leaf, "profile", StringComparison.OrdinalIgnoreCase))
+                    userNames.Add(leaf);
+            }
+
+            foreach (var u in userNames.OrderByDescending(x => x.Length))
+                result = ReplaceCaseInsensitiveCount(result, u, "<USER>", ref redactionsApplied);
+
+            return result;
+        }
+
+        private static string ReplaceCaseInsensitiveCount(string input, string target, string replacement, ref int count)
+        {
+            if (string.IsNullOrEmpty(input) || string.IsNullOrEmpty(target))
+                return input;
+
+            var idx = input.IndexOf(target, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+                return input;
+
+            var sb = new StringBuilder(input.Length);
+            var pos = 0;
+            while (idx >= 0)
+            {
+                sb.Append(input, pos, idx - pos);
+                sb.Append(replacement);
+                count++;
+                pos = idx + target.Length;
+                idx = input.IndexOf(target, pos, StringComparison.OrdinalIgnoreCase);
+            }
+            sb.Append(input, pos, input.Length - pos);
+            return sb.ToString();
+        }
+
+        // ------------------------------------------------------------------
         // 11. help & 12. version
         // ------------------------------------------------------------------
         public static CommandOutput Version()
@@ -1129,15 +2923,19 @@ namespace Start.Cli
             var verbs = new Dictionary<string, (string Mode, string Summary, string Usage, string[] Flags)>(StringComparer.OrdinalIgnoreCase)
             {
                 ["detect"]  = ("read-only", "Detect installed engineering suites, START CLIs, licenses, and AI agent hosts.", "codyte detect", Array.Empty<string>()),
-                ["install"] = ("dry-run/--apply", "Download, SHA-256 verify, and install a START CLI or Proj-CLI into user-space.", "codyte install <cad|tia|revit|solid|codesys|elipse|proj|all> [--apply]", new[] { "--apply" }),
+                ["install"] = ("dry-run/--apply", "Download, SHA-256 verify, install a START CLI or Proj-CLI, and auto-sync agent skills/rules.", "codyte install <cad|tia|revit|solid|codesys|elipse|proj|all> [--apply] [--no-skill-sync]", new[] { "--apply", "--no-skill-sync" }),
                 ["trial"]   = ("interactive/loopback", "Launch Turnstile-protected 14-day browser trial with RFC 8252 loopback or pickup code.", "codyte trial <cli> [--email <addr>] [--headless] [--dry-run]", new[] { "--email", "--headless", "--dry-run", "--timeout" }),
                 ["license"] = ("dry-run/--apply", "Install a local .lic file or redeem a one-time START-XXXX-XXXX pickup code.", "codyte license <cli> (--file <path> | --pickup <code>) [--apply]", new[] { "--file", "--pickup", "--apply" }),
-                ["update"]  = ("dry-run/--apply", "Check or apply updates across installed START CLIs.", "codyte update [cli|--all] [--apply]", new[] { "--all", "--apply" }),
+                ["update"]  = ("dry-run/--apply", "Universal 1-command update across codyte, Proj-CLI, and all installed START CLIs (PATH & .lic safe).", "codyte update [cli|--all] [--apply]", new[] { "--all", "--apply" }),
+                ["bench"]   = ("read-only/--dry-run", "Benchmark shim vs daemon transport latency with median, min, max, samples, and phase timings.", "codyte bench <cli> [--runs <N>] [--args \"<...>\"] [--compare shim,daemon] [--dry-run]", new[] { "--runs", "--args", "--compare", "--dry-run" }),
                 ["doctor"]  = ("read-only", "Unified 1-call diagnostic across PATH, binaries, licenses, and companion skills.", "codyte doctor [cli|--all]", new[] { "--all" }),
                 ["skills"]  = ("read-only/dry-run/--apply", "Inspect ROI proof or install/sync onecall, navindex, handoff + CLI skills.", "codyte skills <info|install|sync> [--apply] [--host <name>]", new[] { "--apply", "--host" }),
                 ["proj"]    = ("forwarding", "Forward PDF/Excel/DOCX/DWG/.zip indexing & audit commands to Proj-CLI.", "codyte proj <verb ...>", Array.Empty<string>()),
                 ["audit"]   = ("read-only", "Cross-discipline io-manifest/v1 orchestration across installed CLIs.", "codyte audit [--manifest <path>]", new[] { "--manifest" }),
                 ["fat"]     = ("dry-run/--mock/--apply", "Run declarative Contract 2 FAT scenarios via fat-runner.ps1.", "codyte fat --scenario <path> [--mock|--apply]", new[] { "--scenario", "--mock", "--apply" }),
+                ["profile"] = ("read-only/dry-run/--apply", "Init, show, or validate .codyte.json project profile (codyte-profile/v1, readOnly guard).", "codyte profile <init|show|validate> [--dir <path>] [--apply] [--force]", new[] { "--dir", "--apply", "--force" }),
+                ["trace"]   = ("read-only/--dry-run", "Trace an engineering tag across docs (proj/cad), PLC (tia), and HMI (elipse) with broken-link detection.", "codyte trace <tag> [--dir <path>] [--db <path>] [--dry-run]", new[] { "--dir", "--db", "--dry-run" }),
+                ["feedback"]= ("dry-run/--apply", "Generate a locally redacted Markdown feedback draft (never auto-uploads).", "codyte feedback [--out <path>] [--dir <path>] [--bench <cli>] [--apply]", new[] { "--out", "--dir", "--bench", "--apply" }),
                 ["mcp"]     = ("stdio/json-rpc", "Run resident MCP JSON-RPC 2.0 gateway (cli_run, cli_batch, cli_daemon, cli_detect).", "codyte mcp", Array.Empty<string>()),
                 ["version"] = ("read-only", "Show Codyte CLI Hub version and metadata.", "codyte version", Array.Empty<string>()),
                 ["help"]    = ("read-only", "Show JSON verb catalog or per-verb schema (< 2 KB).", "codyte help [--json] [<verb> --schema]", new[] { "--json", "--schema" })
@@ -1265,7 +3063,7 @@ namespace Start.Cli
             {
                 var a = args[i];
                 if (string.IsNullOrEmpty(a)) continue;
-                if (a == "--email" || a == "--timeout" || a == "--file" || a == "--pickup" || a == "--host" || a == "--manifest" || a == "--scenario")
+                if (a == "--email" || a == "--timeout" || a == "--file" || a == "--pickup" || a == "--host" || a == "--manifest" || a == "--scenario" || a == "--runs" || a == "--args" || a == "--compare" || a == "--dir" || a == "--db" || a == "--out" || a == "--bench")
                 {
                     i++;
                     continue;
