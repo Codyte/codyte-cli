@@ -112,29 +112,39 @@ namespace Start.Cli
 
         private static bool DetectSuiteInstalled(HubEnvironment env, ProductSpec p)
         {
-            if (p.SuiteProgramHints == null || p.SuiteProgramHints.Length == 0 || env.ProgramFilesRoots == null)
-                return false;
-
-            foreach (var root in env.ProgramFilesRoots)
+            if (p.SuiteProgramHints != null && p.SuiteProgramHints.Length > 0 && env.ProgramFilesRoots != null)
             {
-                if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
-                foreach (var hint in p.SuiteProgramHints)
+                foreach (var root in env.ProgramFilesRoots)
                 {
-                    var full = Path.Combine(root, hint);
-                    if (Directory.Exists(full)) return true;
-                    var parent = Path.GetDirectoryName(full);
-                    var leaf = Path.GetFileName(full);
-                    if (!string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
+                    if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
+                    foreach (var hint in p.SuiteProgramHints)
                     {
-                        try
+                        var full = Path.Combine(root, hint);
+                        if (Directory.Exists(full)) return true;
+                        var parent = Path.GetDirectoryName(full);
+                        var leaf = Path.GetFileName(full);
+                        if (!string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
                         {
-                            if (Directory.GetDirectories(parent, leaf + "*").Length > 0)
-                                return true;
+                            try
+                            {
+                                if (Directory.GetDirectories(parent, leaf + "*").Length > 0)
+                                    return true;
+                            }
+                            catch { }
                         }
-                        catch { }
                     }
                 }
             }
+
+            if (p.SuiteRegistryHints != null && p.SuiteRegistryHints.Length > 0 && env.RegistryKeyExists != null)
+            {
+                foreach (var regHint in p.SuiteRegistryHints)
+                {
+                    if (!string.IsNullOrWhiteSpace(regHint) && env.RegistryKeyExists(regHint))
+                        return true;
+                }
+            }
+
             return false;
         }
 
@@ -165,7 +175,7 @@ namespace Start.Cli
             var targetArg = FirstPositional(args);
             if (string.IsNullOrWhiteSpace(targetArg))
             {
-                return Error(2, "install", "Missing target (<cad|tia|revit|solid|codesys|elipse|proj|all>).",
+                return Error(2, "install", "Missing target (<cad|tia|revit|solid|codesys|elipse|eplan|proj|all>).",
                     new[] { "codyte install proj --apply", "codyte detect" });
             }
 
@@ -415,7 +425,7 @@ namespace Start.Cli
             var product = Catalog.FindProduct(targetArg);
             if (product == null || !product.Commercial)
             {
-                return Error(2, "trial", "Specify a commercial CLI: cad, tia, revit, solid, codesys, or elipse.",
+                return Error(2, "trial", "Specify a commercial CLI: cad, tia, revit, solid, codesys, elipse, or eplan.",
                     new[] { "codyte trial cad --email engineer@company.com" });
             }
 
@@ -580,7 +590,7 @@ namespace Start.Cli
             var product = Catalog.FindProduct(targetArg);
             if (product == null || !product.Commercial)
             {
-                return Error(2, "license", "Specify a commercial CLI: cad, tia, revit, solid, codesys, or elipse.",
+                return Error(2, "license", "Specify a commercial CLI: cad, tia, revit, solid, codesys, elipse, or eplan.",
                     new[] { "codyte license cad --file ./cad.lic --apply" });
             }
 
@@ -1758,7 +1768,7 @@ namespace Start.Cli
             if (product == null)
             {
                 return Task.FromResult(Error(2, "bench",
-                    "Specify a valid CLI: cad, tia, revit, solid, codesys, elipse, or proj.",
+                    "Specify a valid CLI: cad, tia, revit, solid, codesys, elipse, eplan, or proj.",
                     new[] { "codyte bench tia --runs 3 --args \"info\" --compare direct-exe,shim-ps1,daemon" }));
             }
 
@@ -2307,7 +2317,7 @@ namespace Start.Cli
         {
             var manifest = GetOption(args, "--manifest");
             var installed = Catalog.Products
-                .Where(p => p.Id == "proj" || p.Id == "cad" || p.Id == "tia" || p.Id == "codesys" || p.Id == "elipse")
+                .Where(p => p.Id == "proj" || p.Id == "cad" || p.Id == "tia" || p.Id == "codesys" || p.Id == "elipse" || p.Id == "eplan")
                 .Select(p => new
                 {
                     id = p.Id,
@@ -2331,6 +2341,7 @@ namespace Start.Cli
                             "tia io-manifest --out io.json",
                             "cad io-audit --manifest io.json --dxf ./panel.dxf",
                             "elipse io-audit --manifest io.json --domain ./project.dom",
+                            "eplan io-manifest plc.csv --audit io.json",
                             "codyte proj io-audit --manifest io.json --db ./proj.db"
                         }
                         : new[] { "codyte proj io-audit --manifest \"" + manifest + "\"" }
@@ -3848,7 +3859,7 @@ namespace Start.Cli
             var verbs = new Dictionary<string, (string Mode, string Summary, string Usage, string[] Flags)>(StringComparer.OrdinalIgnoreCase)
             {
                 ["detect"]  = ("read-only", "Detect installed engineering suites, START CLIs, licenses, and AI agent hosts.", "codyte detect", Array.Empty<string>()),
-                ["install"] = ("dry-run/--apply", "Download, SHA-256 verify, install a START CLI or Proj-CLI, and auto-sync agent skills/rules.", "codyte install <cad|tia|revit|solid|codesys|elipse|proj|all> [--apply] [--no-skill-sync]", new[] { "--apply", "--no-skill-sync" }),
+                ["install"] = ("dry-run/--apply", "Download, SHA-256 verify, install a START CLI or Proj-CLI, and auto-sync agent skills/rules.", "codyte install <cad|tia|revit|solid|codesys|elipse|eplan|proj|all> [--apply] [--no-skill-sync]", new[] { "--apply", "--no-skill-sync" }),
                 ["trial"]   = ("interactive/loopback", "Launch Turnstile-protected 14-day browser trial with RFC 8252 loopback or pickup code.", "codyte trial <cli> [--email <addr>] [--headless] [--dry-run]", new[] { "--email", "--headless", "--dry-run", "--timeout" }),
                 ["license"] = ("dry-run/--apply", "Install a local .lic file or redeem a one-time START-XXXX-XXXX pickup code.", "codyte license <cli> (--file <path> | --pickup <code>) [--apply]", new[] { "--file", "--pickup", "--apply" }),
                 ["update"]  = ("dry-run/--apply", "Universal 1-command update across codyte, Proj-CLI, and all installed START CLIs (PATH & .lic safe).", "codyte update [cli|--all] [--apply]", new[] { "--all", "--apply" }),

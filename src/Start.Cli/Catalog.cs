@@ -21,6 +21,7 @@ namespace Start.Cli
         public string[] ProjectExtensions { get; set; }
         public string[] SkillAliases { get; set; }
         public string[] SuiteProgramHints { get; set; }
+        public string[] SuiteRegistryHints { get; set; }
         public string SuiteDisplayName { get; set; }
     }
 
@@ -141,6 +142,18 @@ namespace Start.Cli
                 SkillAliases = new[] { "elipse", "elipse-cli" },
                 SuiteDisplayName = "Elipse E3",
                 SuiteProgramHints = new[] { @"Elipse Software\Elipse E3" }
+            },
+            new ProductSpec
+            {
+                Id = "eplan", Name = "Eplan-CLI", Command = "eplan", Slug = "eplan-cli",
+                InstallFolder = "eplan-cli", LicFileName = "eplan.lic", Commercial = true,
+                LatestPath = "/eplan-cli/latest.json", PackagePath = "/eplan-cli/pacote.zip",
+                EnvHomeVar = "EPLAN_CLI_HOME", BootVerb = "env",
+                ProjectExtensions = new[] { "elk", "edb", "zw1", "zw9", "ema", "ems", "emp", "edz" },
+                SkillAliases = new[] { "eplan", "eplan-cli" },
+                SuiteDisplayName = "EPLAN Electric P8 / Pro Panel",
+                SuiteProgramHints = new[] { @"EPLAN\Platform", @"EPLAN\Electric P8", @"EPLAN\Pro Panel" },
+                SuiteRegistryHints = new[] { @"SOFTWARE\EPLAN\Eplan W3" }
             },
             new ProductSpec
             {

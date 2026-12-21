@@ -182,7 +182,7 @@ namespace Start.Cli
                 ApprovedSources = Array.Empty<string>(),
                 AliasesFile = string.Empty,
                 ReadOnly = true,
-                AllowedClis = new[] { "proj", "tia", "cad", "elipse" }
+                AllowedClis = new[] { "proj", "tia", "cad", "elipse", "eplan" }
             };
         }
 

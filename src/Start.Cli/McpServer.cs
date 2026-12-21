@@ -224,13 +224,13 @@ namespace Start.Cli
                 new
                 {
                     name = "cli_run",
-                    description = "Run a START engineering CLI (cad, tia, revit, solid, codesys, elipse, proj, codyte). Uses warm Named Pipe daemon (~1-10ms) when available, else spawns native binary directly with host-aware stdout guard.",
+                    description = "Run a START engineering CLI (cad, tia, revit, solid, codesys, elipse, eplan, proj, codyte). Uses warm Named Pipe daemon (~1-10ms) when available, else spawns native binary directly with host-aware stdout guard.",
                     inputSchema = new
                     {
                         type = "object",
                         properties = new Dictionary<string, object>
                         {
-                            ["cli"] = new { type = "string", description = "CLI id or command: cad, tia, revit, solid, codesys, elipse, proj, or codyte." },
+                            ["cli"] = new { type = "string", description = "CLI id or command: cad, tia, revit, solid, codesys, elipse, eplan, proj, or codyte." },
                             ["args"] = new { type = "array", items = new { type = "string" }, description = "Arguments passed to the CLI." },
                             ["cwd"] = new { type = "string", description = "Optional working directory." },
                             ["autoDaemon"] = new { type = "boolean", description = "Start daemon automatically if not running before executing (default false)." },
@@ -282,7 +282,7 @@ namespace Start.Cli
                         type = "object",
                         properties = new Dictionary<string, object>
                         {
-                            ["cli"] = new { type = "string", description = "CLI id or command: cad, tia, revit, solid, codesys, elipse, or proj." },
+                            ["cli"] = new { type = "string", description = "CLI id or command: cad, tia, revit, solid, codesys, elipse, eplan, or proj." },
                             ["action"] = new { type = "string", @enum = new[] { "status", "start", "stop" }, description = "Daemon lifecycle action." },
                             ["requestId"] = new { type = "string", description = "Optional requestId for action='status' to query an in-flight or completed daemon operation." }
                         },
@@ -1239,7 +1239,7 @@ namespace Start.Cli
                     ok = false,
                     cli = cliRaw,
                     action,
-                    error = "Unknown daemon CLI: " + cliRaw + " (valid: cad, tia, revit, solid, codesys, elipse, proj)."
+                    error = "Unknown daemon CLI: " + cliRaw + " (valid: cad, tia, revit, solid, codesys, elipse, eplan, proj)."
                 }), true);
             }
 

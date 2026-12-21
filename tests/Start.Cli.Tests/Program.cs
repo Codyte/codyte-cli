@@ -60,6 +60,7 @@ namespace Start.Cli.Tests
             await RunAsync("A5_AllowedClis_EnforcedAcrossRunBatchAndTrace", TestA5AllowedClisEnforcementAsync);
             await RunAsync("A6_TraceCapabilities_WinccClassic_ApprovedSources_And_BenchParity", TestA6TraceCapabilitiesAndBenchParityAsync);
             await RunAsync("A1_ProjCmd_PreservesNonZeroExitCodes", TestProjCmdExitCodePropagationAsync);
+            await RunAsync("Eplan_CatalogEntry_Detection_Audit_And_DryRunVerbs", TestEplanCatalogAndDetectionAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -100,6 +101,7 @@ namespace Start.Cli.Tests
                 UserProfileDir = Path.Combine(localRoot, "profile"),
                 ScratchDir = Path.Combine(localRoot, "scratch"),
                 ProgramFilesRoots = new[] { Path.Combine(localRoot, "pf") },
+                RegistryKeyExists = _ => false,
                 GetEnv = k => k == "PATH" ? Path.Combine(localRoot, "bin") : null,
                 Http = handler != null ? new HttpClient(handler) : new HttpClient(),
                 OpenBrowser = _ => { },
@@ -1963,6 +1965,78 @@ namespace Start.Cli.Tests
             }
             finally { Cleanup(root); }
             return Task.CompletedTask;
+        }
+
+        private static async Task TestEplanCatalogAndDetectionAsync()
+        {
+            var byId = Catalog.FindProduct("eplan");
+            var bySlug = Catalog.FindProduct("eplan-cli");
+            Assert(byId != null && bySlug == byId, "eplan and eplan-cli resolve to same ProductSpec");
+            Assert(byId.Name == "Eplan-CLI" && byId.Command == "eplan", "name and command match");
+            Assert(byId.Commercial && byId.LicFileName == "eplan.lic", "commercial with eplan.lic");
+            Assert(byId.EnvHomeVar == "EPLAN_CLI_HOME", "EPLAN_CLI_HOME env var set");
+            Assert(byId.SuiteDisplayName == "EPLAN Electric P8 / Pro Panel", "suite display name set");
+            Assert(Array.IndexOf(byId.ProjectExtensions, "elk") >= 0 && Array.IndexOf(byId.ProjectExtensions, "zw1") >= 0, "EPLAN extensions registered");
+
+            // 1. Detect via Program Files hint (EPLAN\Platform)
+            var envPf = CreateSandbox(out var rootPf);
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(rootPf, "pf", "EPLAN", "Platform"));
+                var res = HubCommands.Detect(envPf);
+                Assert(res.ExitCode == 0, "detect (PF) exit 0");
+                var json = HubCommands.Serialize(res.Payload);
+                Assert(Encoding.UTF8.GetByteCount(json) <= CliOutputGuard.AntigravityMaxBytes, "detect <= 9.5 KB");
+                using (var doc = JsonDocument.Parse(json))
+                {
+                    var found = false;
+                    foreach (var s in doc.RootElement.GetProperty("suites").EnumerateArray())
+                    {
+                        if (s.GetProperty("id").GetString() == "eplan")
+                        {
+                            found = s.GetProperty("detected").GetBoolean();
+                            Assert(s.GetProperty("suite").GetString() == "EPLAN Electric P8 / Pro Panel", "suite name in detect");
+                        }
+                    }
+                    Assert(found, "EPLAN suite detected via Program Files");
+                }
+            }
+            finally { Cleanup(rootPf); }
+
+            // 2. Detect via Registry hint (SOFTWARE\EPLAN\Eplan W3) when Program Files is empty
+            var envReg = CreateSandbox(out var rootReg);
+            try
+            {
+                envReg.RegistryKeyExists = k => string.Equals(k, @"SOFTWARE\EPLAN\Eplan W3", StringComparison.OrdinalIgnoreCase);
+                var res = HubCommands.Detect(envReg);
+                Assert(res.ExitCode == 0, "detect (registry) exit 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(res.Payload)))
+                {
+                    var found = false;
+                    foreach (var s in doc.RootElement.GetProperty("suites").EnumerateArray())
+                    {
+                        if (s.GetProperty("id").GetString() == "eplan")
+                            found = s.GetProperty("detected").GetBoolean();
+                    }
+                    Assert(found, "EPLAN suite detected via Registry hint");
+                }
+
+                // 3. Audit includes eplan as 5th io-manifest/v1 discipline
+                var audit = HubCommands.Audit(envReg, Array.Empty<string>());
+                Assert(audit.ExitCode == 0, "audit exit 0");
+                var auditJson = HubCommands.Serialize(audit.Payload);
+                Assert(auditJson.Contains("\"id\":\"eplan\""), "audit includes eplan");
+                Assert(auditJson.Contains("eplan io-manifest"), "audit next includes eplan io-manifest");
+
+                // 4. Dry-run install / trial / license accept eplan
+                var inst = await HubCommands.InstallAsync(envReg, new[] { "eplan" });
+                Assert(inst.ExitCode == 0 && HubCommands.Serialize(inst.Payload).Contains("\"eplan\""), "install dry-run accepts eplan");
+                var trial = await HubCommands.TrialAsync(envReg, new[] { "eplan", "--dry-run" });
+                Assert(trial.ExitCode == 0 && HubCommands.Serialize(trial.Payload).Contains("/eplan-cli/cli-trial"), "trial dry-run accepts eplan");
+                var lic = await HubCommands.LicenseAsync(envReg, new[] { "eplan", "--pickup", "START-AB12-CD34" });
+                Assert(lic.ExitCode == 0 && HubCommands.Serialize(lic.Payload).Contains("/eplan-cli/cli-trial/pickup"), "license dry-run accepts eplan");
+            }
+            finally { Cleanup(rootReg); }
         }
     }
 }

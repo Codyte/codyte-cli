@@ -1,6 +1,6 @@
 # Codyte CLI (`codyte`)
 
-Free, MIT-licensed Windows CLI hub and orchestrator by **START Automacao** for the engineering CLI ecosystem (`cad`, `tia`, `revit`, `solid`, `codesys`, `elipse`, free `proj`) and companion AI agent skills (`onecall`, `navindex`, `handoff`).
+Free, MIT-licensed Windows CLI hub and orchestrator by **START Automacao** for the engineering CLI ecosystem (`cad`, `tia`, `revit`, `solid`, `codesys`, `elipse`, `eplan`, free `proj`) and companion AI agent skills (`onecall`, `navindex`, `handoff`).
 
 ## Install (Zero UAC, User-Space, Zero Shell Collisions)
 

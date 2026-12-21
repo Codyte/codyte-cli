@@ -40,7 +40,25 @@ namespace Start.Cli
         public Action<string> OpenBrowser { get; set; }
         public Func<string, string[], string, ProcessResult> RunProcess { get; set; }
         public Func<string, bool> PathExists { get; set; } = p => Directory.Exists(p) || File.Exists(p);
+        public Func<string, bool> RegistryKeyExists { get; set; } = DefaultRegistryKeyExists;
         public string[] ProgramFilesRoots { get; set; }
+
+        public static bool DefaultRegistryKeyExists(string subKeyPath)
+        {
+            if (string.IsNullOrWhiteSpace(subKeyPath) || !OperatingSystem.IsWindows())
+                return false;
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(subKeyPath, writable: false))
+                {
+                    return key != null;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         public static HubEnvironment CreateDefault()
         {
