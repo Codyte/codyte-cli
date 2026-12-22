@@ -901,22 +901,22 @@ namespace Start.Cli.Tests
 
         private static async Task TestA1AssemblyVersionAndWorkerDiagnosticsAsync()
         {
-            // 1. Assembly version (0.4.0, not hardcoded 0.1.0)
-            Assert(Catalog.HubVersion == "0.4.0", "HubVersion must match csproj 0.4.0, got " + Catalog.HubVersion);
+            // 1. Assembly version (0.5.0, not hardcoded 0.1.0)
+            Assert(Catalog.HubVersion == "0.5.0", "HubVersion must match csproj 0.5.0, got " + Catalog.HubVersion);
             var verOut = HubCommands.Version();
             var verJson = HubCommands.Serialize(verOut.Payload);
-            Assert(verJson.Contains("\"version\":\"0.4.0\""), "codyte version must report 0.4.0");
+            Assert(verJson.Contains("\"version\":\"0.5.0\""), "codyte version must report 0.5.0");
 
             var env = CreateSandbox(out var root);
             try
             {
-                // MCP initialize handshake reports 0.4.0
+                // MCP initialize handshake reports 0.5.0
                 var initResp = await McpServer.HandleLineAsync(env,
                     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}");
                 using (var doc = JsonDocument.Parse(initResp))
                 {
                     var v = doc.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("version").GetString();
-                    Assert(v == "0.4.0", "MCP serverInfo.version must be 0.4.0, got " + v);
+                    Assert(v == "0.5.0", "MCP serverInfo.version must be 0.5.0, got " + v);
                 }
 
                 // 2. Auto-detect single installed TIA Portal major (V19)
@@ -1126,7 +1126,7 @@ namespace Start.Cli.Tests
             var projSha = HubCommands.ComputeSha256Hex(projZip);
             var cadZip = MakeZip(("cad.cmd", "@echo off\r\necho {\"ok\":true}\r\n"), ("cad.lic", "SHOULD-NOT-OVERWRITE"), ("SKILL.md", "# CAD v2\n"));
             var cadSha = HubCommands.ComputeSha256Hex(cadZip);
-            var hubZip = MakeZip(("SKILL.md", "# Codyte v0.4.0\n"));
+            var hubZip = MakeZip(("SKILL.md", "# Codyte v0.5.0\n"));
             var hubSha = HubCommands.ComputeSha256Hex(hubZip);
 
             var handler = new MockHttpHandler(req =>
@@ -1141,7 +1141,7 @@ namespace Start.Cli.Tests
                 if (p == "/autocad-cli/pacote.zip")
                     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(cadZip) };
                 if (p == "/codyte/latest.json")
-                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "0.4.0", sha256 = hubSha }), Encoding.UTF8, "application/json") };
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "0.5.0", sha256 = hubSha }), Encoding.UTF8, "application/json") };
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
             });
 
@@ -1192,7 +1192,7 @@ namespace Start.Cli.Tests
                 Assert(dry.ExitCode == 0, "update dry-run exit 0");
                 var dryJson = HubCommands.Serialize(dry.Payload);
                 Assert(dryJson.Contains("\"pathPreserved\":true"), "pathPreserved=true reported");
-                Assert(dryJson.Contains("\"status\":\"up-to-date\""), "codyte 0.4.0 is up-to-date");
+                Assert(dryJson.Contains("\"status\":\"up-to-date\""), "codyte 0.5.0 is up-to-date");
                 Assert(dryJson.Contains("\"status\":\"update-available\""), "proj & cad report update-available");
                 Assert(!File.Exists(Path.Combine(projDir, "SKILL.md")), "dry-run must not extract");
 
