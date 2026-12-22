@@ -98,6 +98,15 @@ namespace Start.Cli
                         case "tools/call":
                             return await HandleToolsCallAsync(env, idClone, paramsProp).ConfigureAwait(false);
 
+                        case "resources/list":
+                            return McpCatalog.SerializeRpcResult(idClone, McpResources.BuildResourcesList(env));
+
+                        case "resources/templates/list":
+                            return McpCatalog.SerializeRpcResult(idClone, McpResources.BuildResourceTemplatesList());
+
+                        case "resources/read":
+                            return await McpResources.HandleReadAsync(env, idClone, paramsProp).ConfigureAwait(false);
+
                         default:
                             return McpCatalog.SerializeRpcError(idClone, -32601, "Method not found: " + method);
                     }
@@ -125,7 +134,8 @@ namespace Start.Cli
                 protocolVersion = protocol,
                 capabilities = new
                 {
-                    tools = new { listChanged = false }
+                    tools = new { listChanged = false },
+                    resources = new { subscribe = false, listChanged = false }
                 },
                 serverInfo = new
                 {

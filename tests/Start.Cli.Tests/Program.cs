@@ -91,6 +91,9 @@ namespace Start.Cli.Tests
             await RunAsync("Mcp_CliBatch_AutoDaemon_DefaultOnDuplicate_And_OptOut", TestMcpCliBatchAutoDaemonAsync);
             await RunAsync("Mcp_CliBatch_CrossCliParallel_PreservesIndices", TestMcpCliBatchCrossCliParallelAndOrderAsync);
             await RunAsync("Doctor_DistinguishesValidExpiredMissingUnverifiedLicenses", TestDoctorLicenseStatesAsync);
+            await RunAsync("Mcp_Resources_ListRead_CacheHit_And_BinaryInvalidation", TestMcpResourcesCachingAsync);
+            await RunAsync("Mcp_AutoInject_ProjectProfile_And_SingleTarget_ExplicitWins", TestMcpAutoInjectTargetAsync);
+            await RunAsync("HubTelemetry_Rotation_And_BenchSummaryTable", TestHubTelemetryRotationAndBenchTableAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -2435,6 +2438,319 @@ namespace Start.Cli.Tests
             }
             finally { Cleanup(root); }
             return Task.CompletedTask;
+        }
+
+        private static async Task TestMcpResourcesCachingAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                Directory.CreateDirectory(cadDir);
+                var cadExe = Path.Combine(cadDir, "cad.cmd");
+                File.WriteAllText(cadExe, "@echo off\r\nREM v1\r\n", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(cadDir, "version.txt"), "0.15.0", Encoding.ASCII);
+
+                var calls = 0;
+                env.RunProcess = (exe, a, wd) =>
+                {
+                    Interlocked.Increment(ref calls);
+                    var joined = string.Join(" ", a ?? Array.Empty<string>());
+                    if (joined.Contains("--schema"))
+                        return new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true,\"verb\":\"layers\",\"schema\":\"start-cli/verb-schema/v1\"}" };
+                    return new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true,\"cli\":\"cad\",\"verbs\":[\"layers\",\"info\"]}" };
+                };
+
+                var initResp = await McpServer.HandleLineAsync(env, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}");
+                using (var doc = JsonDocument.Parse(initResp))
+                {
+                    Assert(doc.RootElement.GetProperty("result").GetProperty("capabilities").TryGetProperty("resources", out _), "capabilities.resources advertised");
+                }
+
+                var listResp = await McpServer.HandleLineAsync(env, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\"}");
+                using (var doc = JsonDocument.Parse(listResp))
+                {
+                    var resArr = doc.RootElement.GetProperty("result").GetProperty("resources");
+                    var uris = new HashSet<string>();
+                    foreach (var item in resArr.EnumerateArray())
+                        uris.Add(item.GetProperty("uri").GetString());
+                    Assert(uris.Contains("codyte://catalog") && uris.Contains("codyte://codyte/verbs") && uris.Contains("codyte://cad/verbs"),
+                        "resources/list exposes catalog, codyte/verbs, and installed cad/verbs");
+                }
+
+                var tmplResp = await McpServer.HandleLineAsync(env, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/templates/list\"}");
+                using (var doc = JsonDocument.Parse(tmplResp))
+                {
+                    Assert(doc.RootElement.GetProperty("result").GetProperty("resourceTemplates").GetArrayLength() == 2,
+                        "2 resource templates exposed");
+                }
+
+                // 1st read cad/verbs -> miss
+                var read1 = await McpServer.HandleLineAsync(env, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/read\",\"params\":{\"uri\":\"codyte://cad/verbs\"}}");
+                using (var doc = JsonDocument.Parse(read1))
+                {
+                    var r = doc.RootElement.GetProperty("result");
+                    Assert(!r.GetProperty("_meta").GetProperty("cacheHit").GetBoolean(), "1st cad/verbs read is cache miss");
+                    Assert(r.GetProperty("contents")[0].GetProperty("text").GetString().Contains("\"layers\""), "cad/verbs text returned");
+                }
+                Assert(calls == 1, "expected 1 subprocess call after 1st read, got " + calls);
+
+                // 2nd read cad/verbs -> cache hit (no subprocess spawn)
+                var read2 = await McpServer.HandleLineAsync(env, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/read\",\"params\":{\"uri\":\"codyte://cad/verbs\"}}");
+                using (var doc = JsonDocument.Parse(read2))
+                {
+                    Assert(doc.RootElement.GetProperty("result").GetProperty("_meta").GetProperty("cacheHit").GetBoolean(), "2nd cad/verbs read is cache hit");
+                }
+                Assert(calls == 1, "cached read must NOT spawn subprocess");
+
+                // Read schema -> miss then hit
+                var schema1 = await McpServer.HandleLineAsync(env, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"codyte://cad/schema/layers\"}}");
+                var schema2 = await McpServer.HandleLineAsync(env, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/read\",\"params\":{\"uri\":\"codyte://cad/schema/layers\"}}");
+                using (var d1 = JsonDocument.Parse(schema1))
+                using (var d2 = JsonDocument.Parse(schema2))
+                {
+                    Assert(!d1.RootElement.GetProperty("result").GetProperty("_meta").GetProperty("cacheHit").GetBoolean(), "1st schema read is miss");
+                    Assert(d2.RootElement.GetProperty("result").GetProperty("_meta").GetProperty("cacheHit").GetBoolean(), "2nd schema read is hit");
+                }
+                Assert(calls == 2, "expected 2 total subprocess calls after schema read");
+
+                // Mutate CLI binary -> cache invalidated automatically by sha256/mtime
+                File.WriteAllText(cadExe, "@echo off\r\nREM v2 changed binary bytes\r\n", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(cadDir, "version.txt"), "0.16.0", Encoding.ASCII);
+                var read3 = await McpServer.HandleLineAsync(env, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"resources/read\",\"params\":{\"uri\":\"codyte://cad/verbs\"}}");
+                using (var doc = JsonDocument.Parse(read3))
+                {
+                    Assert(!doc.RootElement.GetProperty("result").GetProperty("_meta").GetProperty("cacheHit").GetBoolean(), "modified binary must invalidate cache");
+                    Assert(doc.RootElement.GetProperty("result").GetProperty("_meta").GetProperty("fingerprint").GetProperty("version").GetString() == "0.16.0", "new version captured in fingerprint");
+                }
+                Assert(calls == 3, "invalidated read must re-invoke CLI");
+
+                // Catalog read hits cache on second read
+                var cat1 = await McpServer.HandleLineAsync(env, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"resources/read\",\"params\":{\"uri\":\"codyte://catalog\"}}");
+                var cat2 = await McpServer.HandleLineAsync(env, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"resources/read\",\"params\":{\"uri\":\"codyte://catalog\"}}");
+                using (var d1 = JsonDocument.Parse(cat1))
+                using (var d2 = JsonDocument.Parse(cat2))
+                {
+                    Assert(!d1.RootElement.GetProperty("result").GetProperty("_meta").GetProperty("cacheHit").GetBoolean(), "1st catalog read is miss");
+                    Assert(d2.RootElement.GetProperty("result").GetProperty("_meta").GetProperty("cacheHit").GetBoolean(), "2nd catalog read is hit");
+                }
+
+                // Unknown resource returns -32002
+                var bad = await McpServer.HandleLineAsync(env, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"resources/read\",\"params\":{\"uri\":\"codyte://unknown/verbs\"}}");
+                using (var doc = JsonDocument.Parse(bad))
+                {
+                    Assert(doc.RootElement.GetProperty("error").GetProperty("code").GetInt32() == -32002, "unknown resource returns -32002");
+                }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestMcpAutoInjectTargetAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                var tiaDir = Path.Combine(env.InstallRoot, "tia-portal-cli");
+                Directory.CreateDirectory(cadDir);
+                Directory.CreateDirectory(tiaDir);
+                File.WriteAllText(Path.Combine(cadDir, "cad.cmd"), "@echo off\r\n", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(tiaDir, "tia.cmd"), "@echo off\r\n", Encoding.ASCII);
+
+                var captured = new List<string[]>();
+                env.RunProcess = (exe, a, wd) =>
+                {
+                    captured.Add(a ?? Array.Empty<string>());
+                    return new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true}" };
+                };
+                env.GetEnv = k => k.StartsWith("START_CLI_PIPE_") ? "start-cli-absent-" + Guid.NewGuid().ToString("N") : null;
+
+                var singleDir = Path.Combine(root, "single-dwg");
+                Directory.CreateDirectory(singleDir);
+                var dwgPath = Path.Combine(singleDir, "panel.dwg");
+                File.WriteAllText(dwgPath, "DWG", Encoding.ASCII);
+
+                // 1. Single .dwg in cwd -> auto-inject --file
+                var r1 = await McpServer.HandleLineAsync(env, JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0", id = 1, method = "tools/call",
+                    @params = new { name = "cli_run", arguments = new { cli = "cad", args = new[] { "layers" }, cwd = singleDir } }
+                }));
+                using (var doc = JsonDocument.Parse(r1))
+                {
+                    var text = doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+                    using (var p = JsonDocument.Parse(text))
+                    {
+                        var ap = p.RootElement.GetProperty("appliedProfile");
+                        Assert(ap.GetProperty("autoInjected").GetBoolean(), "autoInjected=true");
+                        Assert(ap.GetProperty("injectedFlag").GetString() == "--file", "injectedFlag=--file");
+                        Assert(ap.GetProperty("injectedSource").GetString() == "cwd-single-target", "source=cwd-single-target");
+                    }
+                }
+                Assert(Array.Exists(captured[0], x => string.Equals(x, dwgPath, StringComparison.OrdinalIgnoreCase)), "dwg path injected into argv");
+
+                // 2. Explicit --file always wins
+                var r2 = await McpServer.HandleLineAsync(env, JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0", id = 2, method = "tools/call",
+                    @params = new { name = "cli_run", arguments = new { cli = "cad", args = new[] { "layers", "--file", "explicit.dwg" }, cwd = singleDir } }
+                }));
+                using (var doc = JsonDocument.Parse(r2))
+                {
+                    var text = doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+                    using (var p = JsonDocument.Parse(text))
+                        Assert(p.RootElement.GetProperty("appliedProfile").ValueKind == JsonValueKind.Null, "explicit --file must suppress autoInject");
+                }
+                Assert(Array.Exists(captured[1], x => x == "explicit.dwg") && !Array.Exists(captured[1], x => x == dwgPath), "explicit flag preserved");
+
+                // 3. Discovery verb (env) skips auto-injection
+                var r3 = await McpServer.HandleLineAsync(env, JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0", id = 3, method = "tools/call",
+                    @params = new { name = "cli_run", arguments = new { cli = "cad", args = new[] { "env" }, cwd = singleDir } }
+                }));
+                Assert(!Array.Exists(captured[2], x => x == "--file"), "env verb must not auto-inject --file");
+
+                // 4. Ambiguous 2 .dwg files without .codyte.json -> no auto-inject
+                var multiDir = Path.Combine(root, "multi-dwg");
+                Directory.CreateDirectory(multiDir);
+                var dwgA = Path.Combine(multiDir, "a.dwg");
+                File.WriteAllText(dwgA, "A", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(multiDir, "b.dwg"), "B", Encoding.ASCII);
+                await McpServer.HandleLineAsync(env, JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0", id = 4, method = "tools/call",
+                    @params = new { name = "cli_run", arguments = new { cli = "cad", args = new[] { "layers" }, cwd = multiDir } }
+                }));
+                Assert(!Array.Exists(captured[3], x => x == "--file"), "ambiguous 2 .dwg must not auto-inject");
+
+                // 5. .codyte.json defaultTargets resolves ambiguity even with 2 .dwg files
+                File.WriteAllText(Path.Combine(multiDir, ".codyte.json"), JsonSerializer.Serialize(new
+                {
+                    schema = "codyte-profile/v1",
+                    projectName = "multi",
+                    readOnly = true,
+                    defaultTargets = new Dictionary<string, string> { ["cad"] = "./a.dwg" }
+                }), Encoding.UTF8);
+                var r5 = await McpServer.HandleLineAsync(env, JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0", id = 5, method = "tools/call",
+                    @params = new { name = "cli_run", arguments = new { cli = "cad", args = new[] { "layers" }, cwd = multiDir } }
+                }));
+                using (var doc = JsonDocument.Parse(r5))
+                {
+                    var text = doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+                    using (var p = JsonDocument.Parse(text))
+                    {
+                        var ap = p.RootElement.GetProperty("appliedProfile");
+                        Assert(ap.GetProperty("autoInjected").GetBoolean(), "profile defaultTarget autoInjected");
+                        Assert(ap.GetProperty("injectedSource").GetString() == "profile-default-target", "source=profile-default-target");
+                    }
+                }
+                Assert(Array.Exists(captured[4], x => string.Equals(x, dwgA, StringComparison.OrdinalIgnoreCase)), "a.dwg injected from profile");
+
+                // 6. cli_batch auto-injects .ap20 for tia
+                var tiaProjDir = Path.Combine(root, "tia-proj");
+                Directory.CreateDirectory(tiaProjDir);
+                var ap20Path = Path.Combine(tiaProjDir, "line1.ap20");
+                File.WriteAllText(ap20Path, "AP20", Encoding.ASCII);
+                var r6 = await McpServer.HandleLineAsync(env, JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0", id = 6, method = "tools/call",
+                    @params = new
+                    {
+                        name = "cli_batch",
+                        arguments = new
+                        {
+                            parallel = false,
+                            calls = new object[] { new { cli = "tia", args = new[] { "blocks" }, cwd = tiaProjDir } }
+                        }
+                    }
+                }));
+                using (var doc = JsonDocument.Parse(r6))
+                {
+                    var text = doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+                    using (var p = JsonDocument.Parse(text))
+                    {
+                        var item0 = p.RootElement.GetProperty("results")[0];
+                        var ap = item0.GetProperty("appliedProfile");
+                        Assert(ap.GetProperty("autoInjected").GetBoolean(), "batch autoInjected=true");
+                        Assert(ap.GetProperty("injectedFlag").GetString() == "--project", "batch injectedFlag=--project");
+                    }
+                }
+                Assert(Array.Exists(captured[5], x => string.Equals(x, ap20Path, StringComparison.OrdinalIgnoreCase)), "line1.ap20 injected in batch");
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestHubTelemetryRotationAndBenchTableAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                // 1. Rotation cap (maxFiles=3, tiny maxFileBytes=550)
+                for (var i = 0; i < 25; i++)
+                {
+                    HubTelemetry.Append(env, new HubTelemetryEntry
+                    {
+                        Ts = "2026-12-22T21:00:00.000Z",
+                        Cli = "cad",
+                        Verb = "layers",
+                        Transport = i % 2 == 0 ? "daemon" : "process",
+                        ConnectMs = i % 2 == 0 ? 1 : 0,
+                        QueueMs = 0,
+                        ExecMs = 10 + i,
+                        Ok = i != 5,
+                        ErrorCode = i == 5 ? "EXIT_1" : null
+                    }, maxFileBytes: 550, maxFiles: 3);
+                }
+
+                var files = HubTelemetry.ListLogFiles(env, 3);
+                Assert(files.Length <= 3 && files.Length >= 2, "rotation keeps 2..3 files, got " + files.Length);
+                var entries = HubTelemetry.ReadEntries(env);
+                Assert(entries.Count > 0 && entries.Count < 25, "oldest rotated file dropped beyond 3 files, got " + entries.Count);
+
+                // 2. Real cli_run appends telemetry row with expected schema fields
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                Directory.CreateDirectory(cadDir);
+                File.WriteAllText(Path.Combine(cadDir, "cad.cmd"), "@echo off\r\n", Encoding.ASCII);
+                env.GetEnv = k => k == "START_CLI_PIPE_CAD" ? "start-cli-absent-tel-" + Guid.NewGuid().ToString("N") : null;
+                env.RunProcess = (exe, a, wd) => new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true}" };
+                await McpServer.HandleLineAsync(env, JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0", id = 1, method = "tools/call",
+                    @params = new { name = "cli_run", arguments = new { cli = "cad", args = new[] { "telemetry-probe" } } }
+                }));
+
+                var rawActive = File.ReadAllText(HubTelemetry.ResolveActiveLogPath(env), Encoding.UTF8);
+                Assert(rawActive.Contains("\"verb\":\"telemetry-probe\"") &&
+                       rawActive.Contains("\"transport\":\"process\"") &&
+                       rawActive.Contains("\"connectMs\"") &&
+                       rawActive.Contains("\"queueMs\"") &&
+                       rawActive.Contains("\"execMs\"") &&
+                       rawActive.Contains("\"ok\":true") &&
+                       rawActive.Contains("\"errorCode\""),
+                    "active telemetry JSONL contains all required fields");
+
+                // 3. codyte bench (no args) returns telemetry p50/p95 summary <= 9.5 KB
+                var benchJson = await HubCommands.BenchAsync(env, Array.Empty<string>());
+                Assert(benchJson.ExitCode == 0, "bench summary exits 0");
+                var jsonText = HubCommands.Serialize(benchJson.Payload);
+                Assert(Encoding.UTF8.GetByteCount(jsonText) <= CliOutputGuard.AntigravityMaxBytes, "bench summary <= 9.5 KB");
+                using (var doc = JsonDocument.Parse(jsonText))
+                {
+                    Assert(doc.RootElement.GetProperty("mode").GetString() == "telemetry", "mode=telemetry");
+                    var table = doc.RootElement.GetProperty("table").GetString();
+                    Assert(table.Contains("p50 ms") && table.Contains("p95 ms") && table.Contains("telemetry-probe"), "summary table includes p50/p95 and recorded verb");
+                }
+
+                // 4. codyte bench --format table returns bounded ASCII table
+                var benchTbl = await HubCommands.BenchAsync(env, new[] { "--format", "table" });
+                Assert(benchTbl.ExitCode == 0 && !string.IsNullOrWhiteSpace(benchTbl.RawOutput), "bench --format table returns raw table");
+                Assert(benchTbl.RawOutput.Contains("p50 ms") && benchTbl.RawOutput.Contains("p95 ms"), "table header present");
+                Assert(Encoding.UTF8.GetByteCount(benchTbl.RawOutput) <= CliOutputGuard.AntigravityMaxBytes, "bench table <= 9.5 KB");
+            }
+            finally { Cleanup(root); }
         }
     }
 }

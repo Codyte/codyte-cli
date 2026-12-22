@@ -1,3 +1,31 @@
+// ====================== BEGIN NAV INDEX ======================
+// NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+//   L40      51B  class LicenseProbeResult
+//   L42     112B  .State
+//   L43      44B  .Licensed
+//   L44      48B  .LicensePath
+//   L45      46B  .ExpiresAt
+//   L46      99B  .Source
+//   L47      44B  .Reason
+//   L49     156B  .ToDoctorStatus
+//   L54      37B  case "not-required"
+//   L55      66B  case "valid"
+//   L57      78B  case "expired"
+//   L59     181B  case "missing"
+//   L67      95B  class LicenseProbe
+//   L71     3.2K  .Inspect
+//   L150    609B  .TryGetFallbackLicenseVerb
+//   L167    560B  .ResolveEffectiveLicensePath
+//   L179    822B  .ProbeCliVerb
+//   L204    2.5K  .ParseCliLicenseJson
+//   L254    2.7K  .NormalizeLicenseVerdict
+//   L327    6.1K  .InspectLocalLicenseFile
+//   L474    645B  .ParseKeyValueFields
+//   L489    415B  .IsExpiredDate
+//   L501    726B  .TryParseLicenseDate
+//   L516    384B  .TryGetObject
+// ======================= END NAV INDEX =======================
+
 using System;
 using System.Collections.Generic;
 using System.Globalization;

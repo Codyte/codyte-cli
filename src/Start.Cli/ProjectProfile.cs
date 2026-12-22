@@ -38,6 +38,12 @@ namespace Start.Cli
 
         [JsonPropertyName("allowedClis")]
         public string[] AllowedClis { get; set; } = Array.Empty<string>();
+
+        [JsonPropertyName("projectFile")]
+        public string ProjectFile { get; set; } = string.Empty;
+
+        [JsonPropertyName("defaultTargets")]
+        public Dictionary<string, string> DefaultTargets { get; set; } = null;
     }
 
     internal sealed class ProfileIssue

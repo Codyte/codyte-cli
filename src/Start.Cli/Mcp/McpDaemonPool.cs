@@ -1,3 +1,21 @@
+// ====================== BEGIN NAV INDEX ======================
+// NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+//   L32     406B  class McpDaemonPool
+//   L39     729B  .ExtractDiagnostics
+//   L58     1.2K  .RecordHubDispatched
+//   L86     268B  .RemoveHubRequestIfUndispatched
+//   L95     1.5K  .RecordHubCompleted
+//   L120    1.2K  .TryGetHubRequest
+//   L151    603B  .PruneExpiredHubRequestsLocked
+//   L166    1.8K  .ElapsedStampMs
+//   L205    131B  case "status"
+//   L207     96B  case "stop"
+//   L209    523B  case "start"
+//   L222    8.3K  .static
+//   L397    5.2K  .static
+//   L531    4.1K  .StartDaemonAndPingAsync
+// ======================= END NAV INDEX =======================
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;

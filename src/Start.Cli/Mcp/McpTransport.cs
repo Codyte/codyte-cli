@@ -1,3 +1,22 @@
+// ====================== BEGIN NAV INDEX ======================
+// NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+//   L34     2.1K  class McpTransport
+//   L77      12K  .ExecuteSingleCliAsync
+//   L323    1.3K  .BuildRunPayload
+//   L355    383B  .BuildEffectiveTarget
+//   L367    1.7K  .BuildDaemonRawResult
+//   L404    1.4K  .BuildDispatchedFailureResult
+//   L436    1.6K  .ResolveWorkerMajor
+//   L472    116B  .ResolveExecutablePath
+//   L473     86B  .QuoteCliArg
+//   L474     87B  .IsProcessAlive
+//   L475    151B  .ResolveDirectExeLaunch
+//   L476    147B  .ResolvePs1ShimLaunch
+//   L477    140B  .ResolveCliLaunch
+//   L479    3.6K  .RunProcessAsync
+//   L568    423B  .SafeReadCompletedAsync
+// ======================= END NAV INDEX =======================
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -114,6 +133,10 @@ namespace Start.Cli.Mcp
                 };
             }
 
+            var autoInject = McpTargetAutoInject.Resolve(canonicalCli, cliArgs, effectiveCwd, profileLoad);
+            var effectiveArgs = autoInject.Args;
+            appliedProfile = autoInject.AppliedProfile;
+
             if (string.Equals(canonicalCli, "codyte", StringComparison.OrdinalIgnoreCase))
             {
                 var cmdOut = await Program.RunAsync(env, cliArgs).ConfigureAwait(false);
@@ -160,7 +183,7 @@ namespace Start.Cli.Mcp
                 ConnectTimeoutMs = effectiveConnectMs,
                 QueueTimeoutMs = effectiveQueueMs,
                 ExecTimeoutMs = effectiveExecMs,
-                Args = cliArgs ?? Array.Empty<string>(),
+                Args = effectiveArgs,
                 Cwd = effectiveCwd,
                 Env = hostEnv
             };
@@ -175,18 +198,26 @@ namespace Start.Cli.Mcp
             {
                 sw.Stop();
                 McpDaemonPool.RecordHubCompleted(sendRes.RequestId, sendRes.Response, sendRes.ExecMs, sendRes.QueueMs);
-                return BuildDaemonRawResult(
+                var daemonRaw = BuildDaemonRawResult(
                     canonicalCli, pipeName, effectiveCwd, sendRes, sw.ElapsedMilliseconds,
                     detectedWorkerMajor, profileLoad.Path, appliedProfile);
+                HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, daemonRaw.Transport,
+                    daemonRaw.ConnectMs, daemonRaw.QueueMs, daemonRaw.ExecMs, daemonRaw.DurationMs,
+                    daemonRaw.Ok, daemonRaw.ExitCode, daemonRaw.TimedOut, daemonRaw.ErrorCode);
+                return daemonRaw;
             }
 
             // CRITICAL: Once the daemon accepted/dispatched the request, NEVER auto-retry or fall back to standalone process.
             if (sendRes.Dispatched)
             {
                 sw.Stop();
-                return BuildDispatchedFailureResult(
+                var dispFail = BuildDispatchedFailureResult(
                     canonicalCli, pipeName, effectiveCwd, sendRes, sw.ElapsedMilliseconds,
                     detectedWorkerMajor, profileLoad.Path, appliedProfile);
+                HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, dispFail.Transport,
+                    dispFail.ConnectMs, dispFail.QueueMs, dispFail.ExecMs, dispFail.DurationMs,
+                    dispFail.Ok, dispFail.ExitCode, dispFail.TimedOut, dispFail.ErrorCode);
+                return dispFail;
             }
 
             McpDaemonPool.RemoveHubRequestIfUndispatched(daemonReq.RequestId);
@@ -233,17 +264,25 @@ namespace Start.Cli.Mcp
                 {
                     sw.Stop();
                     McpDaemonPool.RecordHubCompleted(startRes.SendResult.RequestId, startRes.SendResult.Response, startRes.SendResult.ExecMs, startRes.SendResult.QueueMs);
-                    return BuildDaemonRawResult(
+                    var startedRaw = BuildDaemonRawResult(
                         canonicalCli, pipeName, effectiveCwd, startRes.SendResult, sw.ElapsedMilliseconds,
                         detectedWorkerMajor, profileLoad.Path, appliedProfile);
+                    HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, startedRaw.Transport,
+                        startedRaw.ConnectMs, startedRaw.QueueMs, startedRaw.ExecMs, startedRaw.DurationMs,
+                        startedRaw.Ok, startedRaw.ExitCode, startedRaw.TimedOut, startedRaw.ErrorCode);
+                    return startedRaw;
                 }
 
                 if (startRes.SendResult != null && startRes.SendResult.Dispatched)
                 {
                     sw.Stop();
-                    return BuildDispatchedFailureResult(
+                    var startDispFail = BuildDispatchedFailureResult(
                         canonicalCli, pipeName, effectiveCwd, startRes.SendResult, sw.ElapsedMilliseconds,
                         detectedWorkerMajor, profileLoad.Path, appliedProfile);
+                    HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, startDispFail.Transport,
+                        startDispFail.ConnectMs, startDispFail.QueueMs, startDispFail.ExecMs, startDispFail.DurationMs,
+                        startDispFail.Ok, startDispFail.ExitCode, startDispFail.TimedOut, startDispFail.ErrorCode);
+                    return startDispFail;
                 }
 
                 McpDaemonPool.RemoveHubRequestIfUndispatched(daemonReq.RequestId);
@@ -253,11 +292,11 @@ namespace Start.Cli.Mcp
                     runtimeCompatible = false;
             }
 
-            var fullArgs = launch.PrefixArgs.Concat(cliArgs ?? Array.Empty<string>()).ToArray();
+            var fullArgs = launch.PrefixArgs.Concat(effectiveArgs).ToArray();
             var procRes = await RunProcessAsync(env, launch.FileName, fullArgs, effectiveCwd, effectiveExecMs, hostEnv).ConfigureAwait(false);
             sw.Stop();
 
-            return new RawCallResult
+            var procRaw = new RawCallResult
             {
                 Cli = canonicalCli,
                 Ok = procRes.ExitCode == 0,
@@ -275,6 +314,10 @@ namespace Start.Cli.Mcp
                 StdOut = procRes.StdOut ?? string.Empty,
                 StdErr = procRes.StdErr ?? string.Empty
             };
+            HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, procRaw.Transport,
+                procRaw.ConnectMs, procRaw.QueueMs, procRaw.ExecMs, procRaw.DurationMs,
+                procRaw.Ok, procRaw.ExitCode, procRaw.TimedOut, procRaw.ErrorCode);
+            return procRaw;
         }
 
         private static object BuildRunPayload(RawCallResult r)
@@ -426,197 +469,12 @@ namespace Start.Cli.Mcp
             return foundMajors.Count == 1 ? (int?)foundMajors.First() : null;
         }
 
-        public static string ResolveExecutablePath(string fileName)
-        {
-            if (string.IsNullOrWhiteSpace(fileName)) return null;
-            if (Path.IsPathRooted(fileName))
-                return File.Exists(fileName) ? fileName : null;
-
-            var candidateName = fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-                ? fileName
-                : fileName + ".exe";
-
-            var sysDir = Environment.SystemDirectory;
-            if (!string.IsNullOrWhiteSpace(sysDir))
-            {
-                var sysCandidate = Path.Combine(sysDir, candidateName);
-                if (File.Exists(sysCandidate)) return sysCandidate;
-            }
-
-            var pathVar = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-            foreach (var dir in pathVar.Split(Path.PathSeparator))
-            {
-                if (string.IsNullOrWhiteSpace(dir)) continue;
-                var full = Path.Combine(dir.Trim(), candidateName);
-                if (File.Exists(full)) return full;
-            }
-            return null;
-        }
-
-        public static string QuoteCliArg(string arg)
-        {
-            if (string.IsNullOrEmpty(arg)) return "\"\"";
-            if (arg.IndexOfAny(new[] { ' ', '\t', '"' }) < 0) return arg;
-            return "\"" + arg.Replace("\"", "\\\"") + "\"";
-        }
-
-        public static bool IsProcessAlive(int pid)
-        {
-            if (pid <= 0) return false;
-            try
-            {
-                using (var p = Process.GetProcessById(pid))
-                    return !p.HasExited;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private static List<string> ResolveCandidateDirs(HubEnvironment env, ProductSpec p)
-        {
-            var candidateDirs = new List<string>();
-            void AddDir(string d)
-            {
-                if (!string.IsNullOrWhiteSpace(d) && Directory.Exists(d) &&
-                    !candidateDirs.Any(x => string.Equals(x, d, StringComparison.OrdinalIgnoreCase)))
-                {
-                    candidateDirs.Add(d);
-                }
-            }
-
-            AddDir(env.ResolveProductInstallDir(p));
-            if (!string.IsNullOrWhiteSpace(p.Slug))
-                AddDir(Path.Combine(env.UserProfileDir, ".agents", "skills", p.Slug));
-            AddDir(Path.Combine(env.InstallRoot, p.InstallFolder));
-            return candidateDirs;
-        }
-
-        public static McpServer.CliLaunchSpec ResolveDirectExeLaunch(HubEnvironment env, ProductSpec p)
-        {
-            var candidateDirs = ResolveCandidateDirs(env, p);
-            foreach (var dir in candidateDirs)
-            {
-                var exeCandidates = new List<string>
-                {
-                    Path.Combine(dir, "scripts", p.Command + ".exe"),
-                    Path.Combine(dir, p.Command + ".exe"),
-                    Path.Combine(dir, "runtime", p.Command + ".exe"),
-                    Path.Combine(dir, "bin", p.Command + ".exe")
-                };
-                if (string.Equals(p.Id, "revit", StringComparison.OrdinalIgnoreCase))
-                    exeCandidates.Insert(0, Path.Combine(dir, "scripts", "rvt.exe"));
-
-                foreach (var exe in exeCandidates)
-                {
-                    if (File.Exists(exe))
-                        return new McpServer.CliLaunchSpec { FileName = exe, IsDirectExe = true, InstallDir = dir };
-                }
-            }
-
-            var binExe = Path.Combine(env.LocalBinDir, p.Command + ".exe");
-            if (File.Exists(binExe))
-                return new McpServer.CliLaunchSpec { FileName = binExe, IsDirectExe = true, InstallDir = env.LocalBinDir };
-
-            return null;
-        }
-
-        public static McpServer.CliLaunchSpec ResolvePs1ShimLaunch(HubEnvironment env, ProductSpec p)
-        {
-            var candidateDirs = ResolveCandidateDirs(env, p);
-            foreach (var dir in candidateDirs)
-            {
-                var ps1Candidates = new List<string>
-                {
-                    Path.Combine(dir, "scripts", p.Command + ".ps1"),
-                    Path.Combine(dir, p.Command + ".ps1")
-                };
-                if (string.Equals(p.Id, "revit", StringComparison.OrdinalIgnoreCase))
-                    ps1Candidates.Add(Path.Combine(dir, "scripts", "rvt.ps1"));
-
-                foreach (var ps1 in ps1Candidates)
-                {
-                    if (File.Exists(ps1))
-                    {
-                        return new McpServer.CliLaunchSpec
-                        {
-                            FileName = "pwsh",
-                            PrefixArgs = new[] { "-NoProfile", "-File", ps1 },
-                            IsDirectExe = false,
-                            InstallDir = dir
-                        };
-                    }
-                }
-            }
-            return null;
-        }
-
-        public static McpServer.CliLaunchSpec ResolveCliLaunch(HubEnvironment env, ProductSpec p)
-        {
-            var directExe = ResolveDirectExeLaunch(env, p);
-            if (directExe != null)
-                return directExe;
-
-            var candidateDirs = ResolveCandidateDirs(env, p);
-
-            foreach (var dir in candidateDirs)
-            {
-                var pyCandidates = new[]
-                {
-                    Path.Combine(dir, p.Command + ".py"),
-                    Path.Combine(dir, "scripts", p.Command + ".py")
-                };
-                foreach (var py in pyCandidates)
-                {
-                    if (File.Exists(py))
-                    {
-                        var bundledPy = Path.Combine(dir, "python", "python.exe");
-                        var pyBin = File.Exists(bundledPy) ? bundledPy : "python";
-                        return new McpServer.CliLaunchSpec
-                        {
-                            FileName = pyBin,
-                            PrefixArgs = new[] { py },
-                            IsDirectExe = false,
-                            InstallDir = dir
-                        };
-                    }
-                }
-            }
-
-            var ps1Shim = ResolvePs1ShimLaunch(env, p);
-            if (ps1Shim != null)
-                return ps1Shim;
-
-            foreach (var dir in candidateDirs)
-            {
-                var cmdInDir = Path.Combine(dir, p.Command + ".cmd");
-                if (File.Exists(cmdInDir))
-                {
-                    return new McpServer.CliLaunchSpec
-                    {
-                        FileName = "cmd.exe",
-                        PrefixArgs = new[] { "/c", cmdInDir },
-                        IsDirectExe = false,
-                        InstallDir = dir
-                    };
-                }
-            }
-
-            var binCmd = Path.Combine(env.LocalBinDir, p.Command + ".cmd");
-            if (File.Exists(binCmd))
-            {
-                return new McpServer.CliLaunchSpec
-                {
-                    FileName = "cmd.exe",
-                    PrefixArgs = new[] { "/c", binCmd },
-                    IsDirectExe = false,
-                    InstallDir = env.LocalBinDir
-                };
-            }
-
-            return null;
-        }
+        public static string ResolveExecutablePath(string fileName) => McpLauncher.ResolveExecutablePath(fileName);
+        public static string QuoteCliArg(string arg) => McpLauncher.QuoteCliArg(arg);
+        public static bool IsProcessAlive(int pid) => McpLauncher.IsProcessAlive(pid);
+        public static McpServer.CliLaunchSpec ResolveDirectExeLaunch(HubEnvironment env, ProductSpec p) => McpLauncher.ResolveDirectExeLaunch(env, p);
+        public static McpServer.CliLaunchSpec ResolvePs1ShimLaunch(HubEnvironment env, ProductSpec p) => McpLauncher.ResolvePs1ShimLaunch(env, p);
+        public static McpServer.CliLaunchSpec ResolveCliLaunch(HubEnvironment env, ProductSpec p) => McpLauncher.ResolveCliLaunch(env, p);
 
         public static async Task<ProcessResult> RunProcessAsync(
             HubEnvironment env,
