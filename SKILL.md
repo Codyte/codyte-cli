@@ -17,5 +17,6 @@ Every mutating verb defaults to **dry-run** (`--apply` required to write/install
 - `codyte trial <cli> --email <addr>` — Turnstile-protected 14-day trial (RFC 8252 loopback or `START-XXXX-XXXX` pickup fallback).
 - `codyte license <cli> (--file <path> | --pickup <code>) --apply` — Activate `.lic` locally or via one-time pickup code.
 - `codyte proj <args...>` — Forward PDF/Excel/DOCX/DWG/.zip indexing & `io-audit` commands to `Proj-CLI`.
+- `codyte audit [--baseline <file>] [--compare <f1,f2>] [--dir <folder>] [--html <report.html>] [--out <audit.json>] [--strict] [--dry-run]` — Cross-discipline `io-manifest/v1` auditor across TIA/CODESYS/EPLAN/Elipse/CAD/Revit/Proj with zero-CDN offline FAT HTML report (bare `codyte audit` lists installed disciplines).
 - `codyte doctor [cli|--all]` — Single-call health diagnostic.
 - `codyte help --json` / `codyte help <verb> --schema` — Machine-readable verb catalog & schemas (`< 2 KB`).

@@ -74,41 +74,7 @@ namespace Start.Cli.Commands
         // ------------------------------------------------------------------
         // 9. audit & 10. fat
         // ------------------------------------------------------------------
-        public static CommandOutput Audit(HubEnvironment env, string[] args)
-        {
-            var manifest = HubCommands.GetOption(args, "--manifest");
-            var installed = Catalog.Products
-                .Where(p => p.Id == "proj" || p.Id == "cad" || p.Id == "tia" || p.Id == "codesys" || p.Id == "elipse" || p.Id == "eplan")
-                .Select(p => new
-                {
-                    id = p.Id,
-                    command = HubCommands.FindInstalledCommand(env, p, env.ResolveProductInstallDir(p))
-                })
-                .ToArray();
-
-            return new CommandOutput
-            {
-                ExitCode = 0,
-                Payload = new
-                {
-                    ok = true,
-                    verb = "audit",
-                    contract = "io-manifest/v1",
-                    manifest = manifest,
-                    disciplines = installed,
-                    next = string.IsNullOrWhiteSpace(manifest)
-                        ? new[]
-                        {
-                            "tia io-manifest --out io.json",
-                            "cad io-audit --manifest io.json --dxf ./panel.dxf",
-                            "elipse io-audit --manifest io.json --domain ./project.dom",
-                            "eplan io-manifest plc.csv --audit io.json",
-                            "codyte proj io-audit --manifest io.json --db ./proj.db"
-                        }
-                        : new[] { "codyte proj io-audit --manifest \"" + manifest + "\"" }
-                }
-            };
-        }
+        public static CommandOutput Audit(HubEnvironment env, string[] args) => AuditCommand.Audit(env, args);
 
         public static CommandOutput Fat(HubEnvironment env, string[] args)
         {

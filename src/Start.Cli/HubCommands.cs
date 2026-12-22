@@ -63,7 +63,7 @@ namespace Start.Cli
         public static Task<CommandOutput> BenchAsync(HubEnvironment env, string[] args) => BenchCommand.BenchAsync(env, args);
 
         public static CommandOutput Proj(HubEnvironment env, string[] args) => ProfileCommand.Proj(env, args);
-        public static CommandOutput Audit(HubEnvironment env, string[] args) => ProfileCommand.Audit(env, args);
+        public static CommandOutput Audit(HubEnvironment env, string[] args) => AuditCommand.Audit(env, args);
         public static CommandOutput Fat(HubEnvironment env, string[] args) => ProfileCommand.Fat(env, args);
         public static CommandOutput Profile(HubEnvironment env, string[] args) => ProfileCommand.Profile(env, args);
 
@@ -112,6 +112,25 @@ namespace Start.Cli
             return null;
         }
 
+        internal static List<string> GetOptions(string[] args, string name)
+        {
+            var values = new List<string>();
+            if (args == null) return values;
+            for (var i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    values.Add(args[i + 1]);
+                    i++;
+                }
+                else if (args[i].StartsWith(name + "=", StringComparison.OrdinalIgnoreCase))
+                {
+                    values.Add(args[i].Substring(name.Length + 1));
+                }
+            }
+            return values;
+        }
+
         internal static string FirstPositional(string[] args)
         {
             if (args == null) return null;
@@ -119,7 +138,7 @@ namespace Start.Cli
             {
                 var a = args[i];
                 if (string.IsNullOrEmpty(a)) continue;
-                if (a == "--email" || a == "--timeout" || a == "--file" || a == "--pickup" || a == "--host" || a == "--manifest" || a == "--scenario" || a == "--runs" || a == "--args" || a == "--compare" || a == "--dir" || a == "--db" || a == "--out" || a == "--bench" || a == "--cli" || a == "--format")
+                if (a == "--email" || a == "--timeout" || a == "--file" || a == "--pickup" || a == "--host" || a == "--manifest" || a == "--baseline" || a == "--scenario" || a == "--runs" || a == "--args" || a == "--compare" || a == "--dir" || a == "--db" || a == "--out" || a == "--html" || a == "--max-findings" || a == "--bench" || a == "--cli" || a == "--format")
                 {
                     i++;
                     continue;

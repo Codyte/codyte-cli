@@ -97,6 +97,13 @@ namespace Start.Cli.Tests
             await RunAsync("Mcp_CliBatch_HostAwareMaxBytes_AntigravityClaudeUnknownAndExplicit", TestMcpCliBatchHostAwareMaxBytesAsync);
             await RunAsync("Mcp_CliBatch_Truncator_ShownBytesNeverExceedsTotalBytes", TestMcpCliBatchTruncatorShownBytesInvariantAsync);
             await RunAsync("Mcp_ShimOnlyVerbs_BypassDaemon_InRunAndBatch", TestMcpShimOnlyVerbsBypassDaemonAsync);
+            await RunAsync("Audit_BareMode_BackwardCompat", AuditTests.TestBareModeBackwardCompatAsync);
+            await RunAsync("Audit_MultiManifest_All7Rules_And_EnvelopeUnwrap", AuditTests.TestMultiManifestAll7RulesAndEnvelopeUnwrapAsync);
+            await RunAsync("Audit_StrictMode_And_CommaCompare", AuditTests.TestStrictModeAndCommaCompareAsync);
+            await RunAsync("Audit_DirAutoDiscovery_SelectsPlcBaseline", AuditTests.TestDirAutoDiscoveryAsync);
+            await RunAsync("Audit_HtmlOfflineReport_ZeroCdn_And_XssEscaping", AuditTests.TestHtmlOfflineReportZeroCdnAndXssEscapingAsync);
+            await RunAsync("Audit_DryRun_DoesNotWriteFiles", AuditTests.TestDryRunDoesNotWriteFilesAsync);
+            await RunAsync("Audit_InlineOutputCap_StrictlyUnder9000Bytes", AuditTests.TestInlineCapStrictlyUnder9000BytesAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
