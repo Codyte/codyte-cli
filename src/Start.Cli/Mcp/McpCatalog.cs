@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using Start.Cli.Kit;
 
 namespace Start.Cli.Mcp
 {
@@ -73,6 +75,61 @@ namespace Start.Cli.Mcp
 
     internal static class McpCatalog
     {
+        public const int DefaultAntigravityBatchMaxBytes = 9000;
+
+        public static string ClassifyClientName(string clientName)
+        {
+            if (string.IsNullOrWhiteSpace(clientName)) return null;
+            var n = clientName.Trim().ToLowerInvariant();
+            if (n.Contains("antigravity")) return "antigravity";
+            if (n.Contains("claude")) return "claude";
+            if (n.Contains("codex") || n.Contains("cursor") || n.Contains("windsurf") ||
+                n.Contains("opencode") || n.Contains("aider"))
+                return "agent";
+            return null;
+        }
+
+        public static int ResolveMcpHostMaxBytes(HubEnvironment env, int antigravityBudget = DefaultAntigravityBatchMaxBytes)
+        {
+            var get = env?.GetEnv ?? Environment.GetEnvironmentVariable;
+            int parsed;
+
+            var prodRaw = get("START_CLI_OUTPUT_LIMIT");
+            if (!string.IsNullOrWhiteSpace(prodRaw) &&
+                int.TryParse(prodRaw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) &&
+                parsed > 0)
+                return parsed;
+
+            var ocRaw = get("OC_BUDGET");
+            if (!string.IsNullOrWhiteSpace(ocRaw) &&
+                int.TryParse(ocRaw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) &&
+                parsed > 0)
+                return parsed;
+
+            var envHost = CliOutputGuard.DetectHostKind(get);
+            if (envHost == "antigravity") return antigravityBudget;
+            if (envHost == "claude" || envHost == "agent") return CliOutputGuard.ClaudeAgentMaxBytes;
+
+            // Antigravity spawns MCP servers without ANTIGRAVITY_* env vars, but often sets CHROME_DEVTOOLS_MCP_JS under ...\Antigravity\...
+            var devtoolsJs = get("CHROME_DEVTOOLS_MCP_JS");
+            if (!string.IsNullOrWhiteSpace(devtoolsJs) &&
+                devtoolsJs.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0)
+                return antigravityBudget;
+
+            var clientHost = McpServer.ClientHostKind;
+            if (clientHost == "antigravity") return antigravityBudget;
+            if (clientHost == "claude" || clientHost == "agent") return CliOutputGuard.ClaudeAgentMaxBytes;
+
+            // MCP servers are always invoked by AI hosts, never human terminals; fail safe to Antigravity cap instead of 100 KB.
+            return antigravityBudget;
+        }
+
+        public static string EnforceMcpOutputGuard(HubEnvironment env, string jsonOrText, string verbName)
+        {
+            var budget = ResolveMcpHostMaxBytes(env, CliOutputGuard.AntigravityMaxBytes);
+            return CliOutputGuard.Enforce(jsonOrText, env.ScratchDir, verbName, budget);
+        }
+
         public static string SupportedDaemonCliIds()
         {
             return string.Join(", ", Catalog.Products.Select(p => p.Id));
@@ -138,7 +195,7 @@ namespace Start.Cli.Mcp
                             },
                             ["parallel"] = new { type = "boolean", description = "Run distinct CLIs concurrently while serializing calls to the same CLI (default true)." },
                             ["autoDaemon"] = new { type = "boolean", description = "Auto-start daemon before executing a CLI in the batch (default true when a CLI appears 2+ times in the batch; set false to disable)." },
-                            ["maxBytes"] = new { type = "integer", description = "Total UTF-8 byte budget for the batch response (defaults to host cap: 9500 in Antigravity, 25000 in Claude)." }
+                            ["maxBytes"] = new { type = "integer", description = "Total UTF-8 byte budget for the batch response (defaults to host cap: 9000 in Antigravity/unknown MCP hosts, 25000 in Claude/Codex/Cursor)." }
                         },
                         required = new[] { "calls" }
                     }

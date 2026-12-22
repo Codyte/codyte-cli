@@ -94,6 +94,9 @@ namespace Start.Cli.Tests
             await RunAsync("Mcp_Resources_ListRead_CacheHit_And_BinaryInvalidation", TestMcpResourcesCachingAsync);
             await RunAsync("Mcp_AutoInject_ProjectProfile_And_SingleTarget_ExplicitWins", TestMcpAutoInjectTargetAsync);
             await RunAsync("HubTelemetry_Rotation_And_BenchSummaryTable", TestHubTelemetryRotationAndBenchTableAsync);
+            await RunAsync("Mcp_CliBatch_HostAwareMaxBytes_AntigravityClaudeUnknownAndExplicit", TestMcpCliBatchHostAwareMaxBytesAsync);
+            await RunAsync("Mcp_CliBatch_Truncator_ShownBytesNeverExceedsTotalBytes", TestMcpCliBatchTruncatorShownBytesInvariantAsync);
+            await RunAsync("Mcp_ShimOnlyVerbs_BypassDaemon_InRunAndBatch", TestMcpShimOnlyVerbsBypassDaemonAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -2749,6 +2752,288 @@ namespace Start.Cli.Tests
                 Assert(benchTbl.ExitCode == 0 && !string.IsNullOrWhiteSpace(benchTbl.RawOutput), "bench --format table returns raw table");
                 Assert(benchTbl.RawOutput.Contains("p50 ms") && benchTbl.RawOutput.Contains("p95 ms"), "table header present");
                 Assert(Encoding.UTF8.GetByteCount(benchTbl.RawOutput) <= CliOutputGuard.AntigravityMaxBytes, "bench table <= 9.5 KB");
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestMcpCliBatchHostAwareMaxBytesAsync()
+        {
+            var env = CreateSandbox(out var root);
+            var prevClientKind = McpServer.ClientHostKind;
+            try
+            {
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                Directory.CreateDirectory(cadDir);
+                File.WriteAllText(Path.Combine(cadDir, "cad.cmd"), "@echo off\r\n", Encoding.ASCII);
+                env.RunProcess = (exe, a, wd) => new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true}" };
+                var absentPipe = "start-cli-absent-max-" + Guid.NewGuid().ToString("N");
+
+                async Task<int> QueryReportedMaxBytesAsync(Func<string, string> envFn, int? explicitMax = null)
+                {
+                    env.GetEnv = k => k == "START_CLI_PIPE_CAD" ? absentPipe : envFn(k);
+                    object argsObj = explicitMax.HasValue
+                        ? (object)new { maxBytes = explicitMax.Value, calls = new object[] { new { cli = "cad", args = new[] { "info" } } } }
+                        : new { calls = new object[] { new { cli = "cad", args = new[] { "info" } } } };
+                    var req = JsonSerializer.Serialize(new
+                    {
+                        jsonrpc = "2.0",
+                        id = 1,
+                        method = "tools/call",
+                        @params = new { name = "cli_batch", arguments = argsObj }
+                    });
+                    var resp = await McpServer.HandleLineAsync(env, req);
+                    using (var doc = JsonDocument.Parse(resp))
+                    {
+                        var text = doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+                        using (var p = JsonDocument.Parse(text))
+                            return p.RootElement.GetProperty("maxBytes").GetInt32();
+                    }
+                }
+
+                // 1. ANTIGRAVITY_* env var -> 9000
+                McpServer.ClientHostKind = null;
+                var agyEnvMax = await QueryReportedMaxBytesAsync(k => k == "ANTIGRAVITY_AGENT" ? "1" : null);
+                Assert(agyEnvMax == 9000, "Antigravity env default maxBytes must be 9000, got " + agyEnvMax);
+
+                // 2. Unknown MCP host (Antigravity strips ANTIGRAVITY_* from MCP server env) -> 9000 (never 100000)
+                McpServer.ClientHostKind = null;
+                var unknownMax = await QueryReportedMaxBytesAsync(_ => null);
+                Assert(unknownMax == 9000, "Unknown MCP host default maxBytes must be 9000, got " + unknownMax);
+
+                // 3. Antigravity CHROME_DEVTOOLS_MCP_JS hint -> 9000
+                McpServer.ClientHostKind = null;
+                var devtoolsMax = await QueryReportedMaxBytesAsync(k => k == "CHROME_DEVTOOLS_MCP_JS" ? @"C:\Apps\Antigravity\chrome-devtools-mcp.js" : null);
+                Assert(devtoolsMax == 9000, "Antigravity CHROME_DEVTOOLS_MCP_JS hint must default to 9000, got " + devtoolsMax);
+
+                // 4. CLAUDECODE env var -> 25000
+                McpServer.ClientHostKind = null;
+                var claudeEnvMax = await QueryReportedMaxBytesAsync(k => k == "CLAUDECODE" ? "1" : null);
+                Assert(claudeEnvMax == 25000, "Claude env default maxBytes must be 25000, got " + claudeEnvMax);
+
+                // 5. MCP initialize clientInfo.name detection (Claude vs Antigravity)
+                await McpServer.HandleLineAsync(env,
+                    "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"clientInfo\":{\"name\":\"claude-code\",\"version\":\"1.0\"}}}");
+                var claudeClientMax = await QueryReportedMaxBytesAsync(_ => null);
+                Assert(claudeClientMax == 25000, "Claude clientInfo default maxBytes must be 25000, got " + claudeClientMax);
+
+                await McpServer.HandleLineAsync(env,
+                    "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"clientInfo\":{\"name\":\"antigravity\",\"version\":\"2.0\"}}}");
+                var agyClientMax = await QueryReportedMaxBytesAsync(_ => null);
+                Assert(agyClientMax == 9000, "Antigravity clientInfo default maxBytes must be 9000, got " + agyClientMax);
+
+                // 6. Explicit caller maxBytes always overrides host default
+                var explicitOverride = await QueryReportedMaxBytesAsync(k => k == "ANTIGRAVITY_AGENT" ? "1" : null, explicitMax: 12345);
+                Assert(explicitOverride == 12345, "Explicit maxBytes must override default, got " + explicitOverride);
+            }
+            finally
+            {
+                McpServer.ClientHostKind = prevClientKind;
+                Cleanup(root);
+            }
+        }
+
+        private static async Task TestMcpCliBatchTruncatorShownBytesInvariantAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                Directory.CreateDirectory(cadDir);
+                File.WriteAllText(Path.Combine(cadDir, "cad.cmd"), "@echo off\r\n", Encoding.ASCII);
+                var absentPipe = "start-cli-absent-trunc-" + Guid.NewGuid().ToString("N");
+                env.GetEnv = k => k == "START_CLI_PIPE_CAD" ? absentPipe : (k == "ANTIGRAVITY_AGENT" ? "1" : null);
+
+                // Build a compact single-line heavily-quoted JSON payload (~1,492 B raw, >2,000 B JSON-escaped)
+                // that previously triggered head/tail overlap (shownBytes: 1895 > totalBytes: 1492).
+                var entries = new List<string>();
+                for (var i = 0; i < 38; i++)
+                    entries.Add("{\"id\":\"TAG-" + i.ToString("D3") + "\",\"desc\":\"Valvula ação elétrica " + i + "\"}");
+                var denseJson = "{\"ok\":true,\"items\":[" + string.Join(",", entries) + "]}";
+                var denseRawBytes = Encoding.UTF8.GetByteCount(denseJson);
+
+                // Direct unit sweep across budgets from tiny (100 B) up to just below JSON-escaped size
+                foreach (var budget in new[] { 120, 300, 700, 1200, denseRawBytes, denseRawBytes + 150, denseRawBytes + 400 })
+                {
+                    var view = Start.Cli.Mcp.McpBatchRouter.BuildTruncatedView(env, 0, denseJson, budget);
+                    Assert(view.TotalBytes == denseRawBytes, "totalBytes must equal raw UTF-8 byte count");
+                    Assert(view.ShownBytes >= 0 && view.ShownBytes <= view.TotalBytes,
+                        "shownBytes (" + view.ShownBytes + ") must be <= totalBytes (" + view.TotalBytes + ") for budget=" + budget);
+                    if (view.Truncated)
+                    {
+                        Assert(view.ShownBytes < view.TotalBytes,
+                            "truncated view must have shownBytes (" + view.ShownBytes + ") < totalBytes (" + view.TotalBytes + ") for budget=" + budget);
+                        Assert(view.BudgetNote == "[" + view.ShownBytes + "/" + view.TotalBytes + " B]",
+                            "budgetNote must match [shown/total B], got " + view.BudgetNote);
+                    }
+                }
+
+                // End-to-end cli_batch with 2 dense single-line JSON calls under tight budget (3000 B)
+                env.RunProcess = (exe, a, wd) => new ProcessResult { ExitCode = 0, StdOut = denseJson };
+                var batchReq = JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0",
+                    id = 77,
+                    method = "tools/call",
+                    @params = new
+                    {
+                        name = "cli_batch",
+                        arguments = new
+                        {
+                            maxBytes = 3000,
+                            calls = new object[]
+                            {
+                                new { cli = "cad", args = new[] { "layers" } },
+                                new { cli = "cad", args = new[] { "blocks" } }
+                            }
+                        }
+                    }
+                });
+                var respLine = await McpServer.HandleLineAsync(env, batchReq);
+                using (var doc = JsonDocument.Parse(respLine))
+                {
+                    var text = doc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+                    var totalUtf8 = Encoding.UTF8.GetByteCount(text);
+                    Assert(totalUtf8 <= 3000, "cli_batch serialized JSON must fit <= 3000 B, got " + totalUtf8);
+                    using (var payload = JsonDocument.Parse(text))
+                    {
+                        foreach (var item in payload.RootElement.GetProperty("results").EnumerateArray())
+                        {
+                            var shown = item.GetProperty("shownBytes").GetInt32();
+                            var total = item.GetProperty("totalBytes").GetInt32();
+                            Assert(shown >= 0 && shown <= total, "batch item shownBytes (" + shown + ") <= totalBytes (" + total + ")");
+                            Assert(item.GetProperty("truncated").GetBoolean(), "dense items must be truncated under 3000 B");
+                        }
+                    }
+                }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestMcpShimOnlyVerbsBypassDaemonAsync()
+        {
+            var env = CreateSandbox(out var root);
+            var pipeName = "start-cli-test-shim-bypass-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            try
+            {
+                var cadScripts = Path.Combine(env.InstallRoot, "autocad-cli", "scripts");
+                Directory.CreateDirectory(cadScripts);
+                File.WriteAllText(Path.Combine(cadScripts, "cad.ps1"), "# dummy shim\r\n", Encoding.ASCII);
+
+                env.GetEnv = k =>
+                {
+                    if (k == "START_CLI_PIPE_CAD") return pipeName;
+                    if (k == "ANTIGRAVITY_AGENT") return "1";
+                    return null;
+                };
+
+                var shimInvocations = new List<string>();
+                env.RunProcess = (exe, args, wd) =>
+                {
+                    var joined = string.Join(" ", args ?? Array.Empty<string>());
+                    shimInvocations.Add(exe + " " + joined);
+                    return new ProcessResult
+                    {
+                        ExitCode = 0,
+                        StdOut = "{\"ok\":true,\"from\":\"shim-process\",\"args\":\"" + joined.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}"
+                    };
+                };
+
+                var daemonCalls = new List<string>();
+                using (var server = new CliDaemonServer(
+                    pipeName,
+                    req =>
+                    {
+                        var verb = req.Args != null && req.Args.Length > 0 ? req.Args[0] : "";
+                        daemonCalls.Add(verb);
+                        if (string.Equals(verb, "init", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(verb, "update", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(verb, "uninstall", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return new CliDaemonResponse
+                            {
+                                Ok = false,
+                                ExitCode = 2,
+                                Stdout = "{\"ok\":false,\"error\":{\"code\":\"verb-unknown\"}}"
+                            };
+                        }
+                        return new CliDaemonResponse
+                        {
+                            Ok = true,
+                            ExitCode = 0,
+                            Stdout = "{\"ok\":true,\"from\":\"daemon-pipe\",\"verb\":\"" + verb + "\"}"
+                        };
+                    },
+                    idleTimeoutMs: 15000))
+                {
+                    server.Start();
+
+                    // 1. cli_run with shim-only verbs (`init`, `update`, `uninstall`, `daemon`) must bypass running daemon
+                    foreach (var verbArgs in new[] { new[] { "init", "--brief" }, new[] { "update" }, new[] { "uninstall" }, new[] { "daemon", "status" } })
+                    {
+                        var req = JsonSerializer.Serialize(new
+                        {
+                            jsonrpc = "2.0",
+                            id = 1,
+                            method = "tools/call",
+                            @params = new { name = "cli_run", arguments = new { cli = "cad", args = verbArgs } }
+                        });
+                        var resp = await McpServer.HandleLineAsync(env, req);
+                        using (var doc = JsonDocument.Parse(resp))
+                        {
+                            var res = doc.RootElement.GetProperty("result");
+                            Assert(!res.GetProperty("isError").GetBoolean(), "shim-only cli_run must succeed for " + verbArgs[0] + ": " + resp);
+                            var text = res.GetProperty("content")[0].GetProperty("text").GetString();
+                            using (var p = JsonDocument.Parse(text))
+                            {
+                                Assert(p.RootElement.GetProperty("transport").GetString() == "process", "transport=process for " + verbArgs[0]);
+                                Assert(p.RootElement.GetProperty("fallbackReason").GetString() == "shim-only-verb", "fallbackReason=shim-only-verb for " + verbArgs[0]);
+                                Assert(p.RootElement.GetProperty("output").GetProperty("from").GetString() == "shim-process", "executed via shim for " + verbArgs[0]);
+                            }
+                        }
+                    }
+                    Assert(daemonCalls.Count == 0, "daemon must never receive shim-only verbs, got: " + string.Join(",", daemonCalls));
+
+                    // 2. cli_batch mixing shim-only `init --brief` and normal `layers --json`: call 0 -> process, call 1 -> daemon
+                    var batchReq = JsonSerializer.Serialize(new
+                    {
+                        jsonrpc = "2.0",
+                        id = 2,
+                        method = "tools/call",
+                        @params = new
+                        {
+                            name = "cli_batch",
+                            arguments = new
+                            {
+                                calls = new object[]
+                                {
+                                    new { cli = "cad", args = new[] { "init", "--brief" } },
+                                    new { cli = "cad", args = new[] { "layers", "--json" } }
+                                }
+                            }
+                        }
+                    });
+                    var batchResp = await McpServer.HandleLineAsync(env, batchReq);
+                    using (var doc = JsonDocument.Parse(batchResp))
+                    {
+                        var res = doc.RootElement.GetProperty("result");
+                        Assert(!res.GetProperty("isError").GetBoolean(), "mixed cli_batch must succeed: " + batchResp);
+                        using (var p = JsonDocument.Parse(res.GetProperty("content")[0].GetProperty("text").GetString()))
+                        {
+                            var results = p.RootElement.GetProperty("results");
+                            Assert(results[0].GetProperty("transport").GetString() == "process", "batch init call used process");
+                            Assert(results[1].GetProperty("transport").GetString() == "daemon", "batch layers call used daemon");
+                        }
+                    }
+                    Assert(daemonCalls.Count == 1 && daemonCalls[0] == "layers", "daemon received only non-shim verb 'layers'");
+
+                    // 3. When only runtime/cad.exe (worker) + scripts/cad.ps1 exist, ResolveShimOnlyLaunch prefers scripts/cad.ps1
+                    var runtimeDir = Path.Combine(env.InstallRoot, "autocad-cli", "runtime");
+                    Directory.CreateDirectory(runtimeDir);
+                    File.WriteAllText(Path.Combine(runtimeDir, "cad.exe"), "fake-worker", Encoding.ASCII);
+                    var shimSpec = Start.Cli.Mcp.McpLauncher.ResolveShimOnlyLaunch(env, Catalog.FindProduct("cad"));
+                    Assert(shimSpec != null && !shimSpec.IsDirectExe && string.Join(" ", shimSpec.PrefixArgs).EndsWith("cad.ps1", StringComparison.OrdinalIgnoreCase),
+                        "ResolveShimOnlyLaunch prefers scripts/cad.ps1 over runtime/cad.exe worker");
+                }
             }
             finally { Cleanup(root); }
         }

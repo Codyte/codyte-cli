@@ -134,6 +134,33 @@ namespace Start.Cli.Mcp
             return null;
         }
 
+        public static McpServer.CliLaunchSpec ResolveShimOnlyLaunch(HubEnvironment env, ProductSpec p)
+        {
+            var directExe = ResolveDirectExeLaunch(env, p);
+            if (directExe != null)
+            {
+                // Native shims under scripts\<cmd>.exe delegate meta-verbs (init/update/etc.) to scripts\<cmd>.ps1.
+                // If directExe points to a worker binary under runtime\ or bin\, prefer the .ps1 shim instead.
+                var parentDirName = Path.GetFileName(Path.GetDirectoryName(directExe.FileName) ?? string.Empty);
+                var isWorkerDir = string.Equals(parentDirName, "runtime", StringComparison.OrdinalIgnoreCase) ||
+                                  string.Equals(parentDirName, "bin", StringComparison.OrdinalIgnoreCase);
+                if (!isWorkerDir)
+                    return directExe;
+
+                var ps1Fallback = ResolvePs1ShimLaunch(env, p);
+                if (ps1Fallback != null)
+                    return ps1Fallback;
+
+                return directExe;
+            }
+
+            var ps1 = ResolvePs1ShimLaunch(env, p);
+            if (ps1 != null)
+                return ps1;
+
+            return ResolveCliLaunch(env, p);
+        }
+
         public static McpServer.CliLaunchSpec ResolveCliLaunch(HubEnvironment env, ProductSpec p)
         {
             var directExe = ResolveDirectExeLaunch(env, p);

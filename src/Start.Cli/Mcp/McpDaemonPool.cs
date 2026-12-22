@@ -338,7 +338,7 @@ namespace Start.Cli.Mcp
                     stderr = string.IsNullOrEmpty(termErr) ? null : termErr,
                     extra = resp.Extra
                 });
-                return (CliOutputGuard.EnforceForCurrentHost(payloadJson, env.ScratchDir, "mcp-daemon-status", "START_CLI_OUTPUT_LIMIT", env.GetEnv), false);
+                return (McpCatalog.EnforceMcpOutputGuard(env, payloadJson, "mcp-daemon-status"), false);
             }
 
             if (hubRec != null)
@@ -367,7 +367,7 @@ namespace Start.Cli.Mcp
                     stdout = !hasJsonOut && !string.IsNullOrEmpty(hubRec.Stdout) ? hubRec.Stdout : null,
                     stderr = string.IsNullOrEmpty(hubRec.Stderr) ? null : hubRec.Stderr
                 });
-                return (CliOutputGuard.EnforceForCurrentHost(payloadJson, env.ScratchDir, "mcp-daemon-status", "START_CLI_OUTPUT_LIMIT", env.GetEnv), false);
+                return (McpCatalog.EnforceMcpOutputGuard(env, payloadJson, "mcp-daemon-status"), false);
             }
 
             if (daemonRunning && resp?.Extra != null)

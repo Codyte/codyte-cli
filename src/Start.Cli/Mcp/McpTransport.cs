@@ -35,6 +35,27 @@ namespace Start.Cli.Mcp
     {
         public const int DefaultTimeoutMs = 30000;
 
+        private static readonly HashSet<string> ShimOnlyVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "init", "--init",
+            "update", "--update",
+            "uninstall", "--uninstall",
+            "daemon", "--daemon-serve",
+            "retrieve-project", "--script-ps1"
+        };
+
+        internal static bool IsShimOnlyVerb(string[] cliArgs)
+        {
+            if (cliArgs == null || cliArgs.Length == 0) return false;
+            for (var i = 0; i < cliArgs.Length; i++)
+            {
+                var arg = cliArgs[i];
+                if (string.IsNullOrWhiteSpace(arg)) continue;
+                return ShimOnlyVerbs.Contains(arg.Trim());
+            }
+            return false;
+        }
+
         public static async Task<(string Text, bool IsError)> CallCliRunAsync(HubEnvironment env, JsonElement argsElem)
         {
             var cliRaw = McpCatalog.GetJsonString(argsElem, "cli");
@@ -70,7 +91,7 @@ namespace Start.Cli.Mcp
                 timeoutMs, connectTimeoutMs, queueTimeoutMs, execTimeoutMs).ConfigureAwait(false);
             var payload = BuildRunPayload(raw);
             var json = HubCommands.Serialize(payload);
-            var bounded = CliOutputGuard.EnforceForCurrentHost(json, env.ScratchDir, "mcp-" + canonicalCli, "START_CLI_OUTPUT_LIMIT", env.GetEnv);
+            var bounded = McpCatalog.EnforceMcpOutputGuard(env, json, "mcp-" + canonicalCli);
             return (bounded, !raw.Ok);
         }
 
@@ -175,55 +196,135 @@ namespace Start.Cli.Mcp
             }
 
             var pipeName = CliDaemon.ResolvePipeName(canonicalCli, env.GetEnv);
-            var daemonReq = new CliDaemonRequest
-            {
-                Version = CliDaemon.ProtocolVersion,
-                Op = "run",
-                RequestId = Guid.NewGuid().ToString("N").Substring(0, 12),
-                ConnectTimeoutMs = effectiveConnectMs,
-                QueueTimeoutMs = effectiveQueueMs,
-                ExecTimeoutMs = effectiveExecMs,
-                Args = effectiveArgs,
-                Cwd = effectiveCwd,
-                Env = hostEnv
-            };
+            var bypassDaemon = IsShimOnlyVerb(effectiveArgs);
 
-            McpDaemonPool.RecordHubDispatched(daemonReq.RequestId, canonicalCli, pipeName, detectedWorkerMajor);
-            Action<string, CliDaemonResponse> onLateCompletion = (rid, lateResp) =>
-                McpDaemonPool.RecordHubCompleted(rid, lateResp);
-
-            var sendRes = CliDaemonClient.TrySendDetailed(
-                pipeName, daemonReq, effectiveConnectMs, effectiveQueueMs, effectiveExecMs, onLateCompletion);
-            if (sendRes.Status == CliDaemonSendStatus.Completed && sendRes.Response != null)
+            if (!bypassDaemon)
             {
-                sw.Stop();
-                McpDaemonPool.RecordHubCompleted(sendRes.RequestId, sendRes.Response, sendRes.ExecMs, sendRes.QueueMs);
-                var daemonRaw = BuildDaemonRawResult(
-                    canonicalCli, pipeName, effectiveCwd, sendRes, sw.ElapsedMilliseconds,
-                    detectedWorkerMajor, profileLoad.Path, appliedProfile);
-                HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, daemonRaw.Transport,
-                    daemonRaw.ConnectMs, daemonRaw.QueueMs, daemonRaw.ExecMs, daemonRaw.DurationMs,
-                    daemonRaw.Ok, daemonRaw.ExitCode, daemonRaw.TimedOut, daemonRaw.ErrorCode);
-                return daemonRaw;
+                var daemonReq = new CliDaemonRequest
+                {
+                    Version = CliDaemon.ProtocolVersion,
+                    Op = "run",
+                    RequestId = Guid.NewGuid().ToString("N").Substring(0, 12),
+                    ConnectTimeoutMs = effectiveConnectMs,
+                    QueueTimeoutMs = effectiveQueueMs,
+                    ExecTimeoutMs = effectiveExecMs,
+                    Args = effectiveArgs,
+                    Cwd = effectiveCwd,
+                    Env = hostEnv
+                };
+
+                McpDaemonPool.RecordHubDispatched(daemonReq.RequestId, canonicalCli, pipeName, detectedWorkerMajor);
+                Action<string, CliDaemonResponse> onLateCompletion = (rid, lateResp) =>
+                    McpDaemonPool.RecordHubCompleted(rid, lateResp);
+
+                var sendRes = CliDaemonClient.TrySendDetailed(
+                    pipeName, daemonReq, effectiveConnectMs, effectiveQueueMs, effectiveExecMs, onLateCompletion);
+                if (sendRes.Status == CliDaemonSendStatus.Completed && sendRes.Response != null)
+                {
+                    sw.Stop();
+                    McpDaemonPool.RecordHubCompleted(sendRes.RequestId, sendRes.Response, sendRes.ExecMs, sendRes.QueueMs);
+                    var daemonRaw = BuildDaemonRawResult(
+                        canonicalCli, pipeName, effectiveCwd, sendRes, sw.ElapsedMilliseconds,
+                        detectedWorkerMajor, profileLoad.Path, appliedProfile);
+                    HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, daemonRaw.Transport,
+                        daemonRaw.ConnectMs, daemonRaw.QueueMs, daemonRaw.ExecMs, daemonRaw.DurationMs,
+                        daemonRaw.Ok, daemonRaw.ExitCode, daemonRaw.TimedOut, daemonRaw.ErrorCode);
+                    return daemonRaw;
+                }
+
+                // CRITICAL: Once the daemon accepted/dispatched the request, NEVER auto-retry or fall back to standalone process.
+                if (sendRes.Dispatched)
+                {
+                    sw.Stop();
+                    var dispFail = BuildDispatchedFailureResult(
+                        canonicalCli, pipeName, effectiveCwd, sendRes, sw.ElapsedMilliseconds,
+                        detectedWorkerMajor, profileLoad.Path, appliedProfile);
+                    HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, dispFail.Transport,
+                        dispFail.ConnectMs, dispFail.QueueMs, dispFail.ExecMs, dispFail.DurationMs,
+                        dispFail.Ok, dispFail.ExitCode, dispFail.TimedOut, dispFail.ErrorCode);
+                    return dispFail;
+                }
+
+                McpDaemonPool.RemoveHubRequestIfUndispatched(daemonReq.RequestId);
+
+                var launchForAuto = ResolveCliLaunch(env, product);
+                if (launchForAuto == null)
+                {
+                    sw.Stop();
+                    return new RawCallResult
+                    {
+                        Cli = canonicalCli,
+                        Ok = false,
+                        ExitCode = 1,
+                        Transport = "none",
+                        DurationMs = sw.ElapsedMilliseconds,
+                        WorkerMajor = detectedWorkerMajor,
+                        ProfilePath = profileLoad.Found ? profileLoad.Path : null,
+                        AppliedProfile = appliedProfile,
+                        EffectiveTarget = BuildEffectiveTarget(canonicalCli, effectiveCwd, "none", workerMajor: detectedWorkerMajor, portalPid: profilePortalPid),
+                        StdErr = product.Name + " is not installed. Run: codyte install " + product.Id + " --apply"
+                    };
+                }
+
+                string fallbackReason = null;
+                bool? runtimeCompatible = detectedWorkerMajor.HasValue ? (bool?)true : null;
+
+                if (autoDaemon && launchForAuto.IsDirectExe)
+                {
+                    McpDaemonPool.RecordHubDispatched(daemonReq.RequestId, canonicalCli, pipeName, detectedWorkerMajor);
+                    var startRes = CliDaemonClient.EnsureStartedAndSendDetailed(
+                        pipeName,
+                        launchForAuto.FileName,
+                        "--daemon-serve",
+                        daemonReq,
+                        Math.Min(timeoutMs, CliDaemon.DefaultStartupTimeoutMs),
+                        effectiveConnectMs,
+                        effectiveQueueMs,
+                        effectiveExecMs,
+                        effectiveCwd,
+                        hostEnv,
+                        onLateCompletion);
+
+                    if (startRes.SendResult != null && startRes.SendResult.Status == CliDaemonSendStatus.Completed && startRes.SendResult.Response != null)
+                    {
+                        sw.Stop();
+                        McpDaemonPool.RecordHubCompleted(startRes.SendResult.RequestId, startRes.SendResult.Response, startRes.SendResult.ExecMs, startRes.SendResult.QueueMs);
+                        var startedRaw = BuildDaemonRawResult(
+                            canonicalCli, pipeName, effectiveCwd, startRes.SendResult, sw.ElapsedMilliseconds,
+                            detectedWorkerMajor, profileLoad.Path, appliedProfile);
+                        HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, startedRaw.Transport,
+                            startedRaw.ConnectMs, startedRaw.QueueMs, startedRaw.ExecMs, startedRaw.DurationMs,
+                            startedRaw.Ok, startedRaw.ExitCode, startedRaw.TimedOut, startedRaw.ErrorCode);
+                        return startedRaw;
+                    }
+
+                    if (startRes.SendResult != null && startRes.SendResult.Dispatched)
+                    {
+                        sw.Stop();
+                        var startDispFail = BuildDispatchedFailureResult(
+                            canonicalCli, pipeName, effectiveCwd, startRes.SendResult, sw.ElapsedMilliseconds,
+                            detectedWorkerMajor, profileLoad.Path, appliedProfile);
+                        HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, startDispFail.Transport,
+                            startDispFail.ConnectMs, startDispFail.QueueMs, startDispFail.ExecMs, startDispFail.DurationMs,
+                            startDispFail.Ok, startDispFail.ExitCode, startDispFail.TimedOut, startDispFail.ErrorCode);
+                        return startDispFail;
+                    }
+
+                    McpDaemonPool.RemoveHubRequestIfUndispatched(daemonReq.RequestId);
+
+                    fallbackReason = startRes.FallbackReason;
+                    if (startRes.IncompatibleDaemonServe)
+                        runtimeCompatible = false;
+                }
+
+                return await ExecuteProcessFallbackAsync(
+                    env, canonicalCli, launchForAuto, effectiveArgs, effectiveCwd, effectiveExecMs,
+                    hostEnv, sw, detectedWorkerMajor, profilePortalPid, runtimeCompatible, fallbackReason,
+                    profileLoad, appliedProfile).ConfigureAwait(false);
             }
 
-            // CRITICAL: Once the daemon accepted/dispatched the request, NEVER auto-retry or fall back to standalone process.
-            if (sendRes.Dispatched)
-            {
-                sw.Stop();
-                var dispFail = BuildDispatchedFailureResult(
-                    canonicalCli, pipeName, effectiveCwd, sendRes, sw.ElapsedMilliseconds,
-                    detectedWorkerMajor, profileLoad.Path, appliedProfile);
-                HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, dispFail.Transport,
-                    dispFail.ConnectMs, dispFail.QueueMs, dispFail.ExecMs, dispFail.DurationMs,
-                    dispFail.Ok, dispFail.ExitCode, dispFail.TimedOut, dispFail.ErrorCode);
-                return dispFail;
-            }
-
-            McpDaemonPool.RemoveHubRequestIfUndispatched(daemonReq.RequestId);
-
-            var launch = ResolveCliLaunch(env, product);
-            if (launch == null)
+            var shimLaunch = McpLauncher.ResolveShimOnlyLaunch(env, product);
+            if (shimLaunch == null)
             {
                 sw.Stop();
                 return new RawCallResult
@@ -241,57 +342,29 @@ namespace Start.Cli.Mcp
                 };
             }
 
-            string fallbackReason = null;
-            bool? runtimeCompatible = detectedWorkerMajor.HasValue ? (bool?)true : null;
+            return await ExecuteProcessFallbackAsync(
+                env, canonicalCli, shimLaunch, effectiveArgs, effectiveCwd, effectiveExecMs,
+                hostEnv, sw, detectedWorkerMajor, profilePortalPid,
+                detectedWorkerMajor.HasValue ? (bool?)true : null, "shim-only-verb",
+                profileLoad, appliedProfile).ConfigureAwait(false);
+        }
 
-            if (autoDaemon && launch.IsDirectExe)
-            {
-                McpDaemonPool.RecordHubDispatched(daemonReq.RequestId, canonicalCli, pipeName, detectedWorkerMajor);
-                var startRes = CliDaemonClient.EnsureStartedAndSendDetailed(
-                    pipeName,
-                    launch.FileName,
-                    "--daemon-serve",
-                    daemonReq,
-                    Math.Min(timeoutMs, CliDaemon.DefaultStartupTimeoutMs),
-                    effectiveConnectMs,
-                    effectiveQueueMs,
-                    effectiveExecMs,
-                    effectiveCwd,
-                    hostEnv,
-                    onLateCompletion);
-
-                if (startRes.SendResult != null && startRes.SendResult.Status == CliDaemonSendStatus.Completed && startRes.SendResult.Response != null)
-                {
-                    sw.Stop();
-                    McpDaemonPool.RecordHubCompleted(startRes.SendResult.RequestId, startRes.SendResult.Response, startRes.SendResult.ExecMs, startRes.SendResult.QueueMs);
-                    var startedRaw = BuildDaemonRawResult(
-                        canonicalCli, pipeName, effectiveCwd, startRes.SendResult, sw.ElapsedMilliseconds,
-                        detectedWorkerMajor, profileLoad.Path, appliedProfile);
-                    HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, startedRaw.Transport,
-                        startedRaw.ConnectMs, startedRaw.QueueMs, startedRaw.ExecMs, startedRaw.DurationMs,
-                        startedRaw.Ok, startedRaw.ExitCode, startedRaw.TimedOut, startedRaw.ErrorCode);
-                    return startedRaw;
-                }
-
-                if (startRes.SendResult != null && startRes.SendResult.Dispatched)
-                {
-                    sw.Stop();
-                    var startDispFail = BuildDispatchedFailureResult(
-                        canonicalCli, pipeName, effectiveCwd, startRes.SendResult, sw.ElapsedMilliseconds,
-                        detectedWorkerMajor, profileLoad.Path, appliedProfile);
-                    HubTelemetry.AppendFromCall(env, canonicalCli, effectiveArgs, startDispFail.Transport,
-                        startDispFail.ConnectMs, startDispFail.QueueMs, startDispFail.ExecMs, startDispFail.DurationMs,
-                        startDispFail.Ok, startDispFail.ExitCode, startDispFail.TimedOut, startDispFail.ErrorCode);
-                    return startDispFail;
-                }
-
-                McpDaemonPool.RemoveHubRequestIfUndispatched(daemonReq.RequestId);
-
-                fallbackReason = startRes.FallbackReason;
-                if (startRes.IncompatibleDaemonServe)
-                    runtimeCompatible = false;
-            }
-
+        private static async Task<RawCallResult> ExecuteProcessFallbackAsync(
+            HubEnvironment env,
+            string canonicalCli,
+            McpServer.CliLaunchSpec launch,
+            string[] effectiveArgs,
+            string effectiveCwd,
+            int effectiveExecMs,
+            IDictionary<string, string> hostEnv,
+            Stopwatch sw,
+            int? detectedWorkerMajor,
+            int? profilePortalPid,
+            bool? runtimeCompatible,
+            string fallbackReason,
+            ProfileLoadResult profileLoad,
+            object appliedProfile)
+        {
             var fullArgs = launch.PrefixArgs.Concat(effectiveArgs).ToArray();
             var procRes = await RunProcessAsync(env, launch.FileName, fullArgs, effectiveCwd, effectiveExecMs, hostEnv).ConfigureAwait(false);
             sw.Stop();

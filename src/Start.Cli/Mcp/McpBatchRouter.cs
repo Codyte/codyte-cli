@@ -72,7 +72,7 @@ namespace Start.Cli.Mcp
             var explicitMax = McpCatalog.GetJsonInt(argsElem, "maxBytes", 0);
             var maxBytes = explicitMax > 0
                 ? explicitMax
-                : CliOutputGuard.ResolveHostMaxBytes("START_CLI_OUTPUT_LIMIT", env.GetEnv);
+                : McpCatalog.ResolveMcpHostMaxBytes(env, McpCatalog.DefaultAntigravityBatchMaxBytes);
 
             var cliCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             foreach (var s in specs)
@@ -153,7 +153,7 @@ namespace Start.Cli.Mcp
 
             var json = SerializeBatchPayload(results, views, maxBytes);
 
-            for (var pass = 0; pass < 4 && Utf8NoBom.GetByteCount(json) > maxBytes; pass++)
+            for (var pass = 0; pass < 8 && Utf8NoBom.GetByteCount(json) > maxBytes; pass++)
             {
                 var excess = Utf8NoBom.GetByteCount(json) - maxBytes + 32;
                 var largestIdx = -1;
@@ -161,7 +161,7 @@ namespace Start.Cli.Mcp
                 for (var i = 0; i < n; i++)
                 {
                     var shownJsonBytes = CountJsonStringBytes(views[i].Text);
-                    if (shownJsonBytes > largestShown && shownJsonBytes > 128)
+                    if (shownJsonBytes > largestShown && shownJsonBytes > 96)
                     {
                         largestShown = shownJsonBytes;
                         largestIdx = i;
@@ -169,7 +169,7 @@ namespace Start.Cli.Mcp
                 }
                 if (largestIdx < 0) break;
 
-                var nextBudget = Math.Max(96, allocs[largestIdx] - excess);
+                var nextBudget = Math.Max(64, allocs[largestIdx] - excess);
                 if (nextBudget >= allocs[largestIdx]) break;
                 allocs[largestIdx] = nextBudget;
                 views[largestIdx] = BuildTruncatedView(env, largestIdx, texts[largestIdx], nextBudget, views[largestIdx].FullOutputPath);
@@ -217,27 +217,37 @@ namespace Start.Cli.Mcp
             return HubCommands.Serialize(payload);
         }
 
-        private static TruncatedItemView BuildTruncatedView(HubEnvironment env, int index, string rawText, int jsonEscapedBudget, string existingSpillPath = null)
+        internal static TruncatedItemView BuildTruncatedView(HubEnvironment env, int index, string rawText, int jsonEscapedBudget, string existingSpillPath = null)
         {
-            var totalRawBytes = Utf8NoBom.GetByteCount(rawText ?? string.Empty);
-            var totalJsonBytes = CountJsonStringBytes(rawText ?? string.Empty);
+            var safeText = rawText ?? string.Empty;
+            var totalRawBytes = Utf8NoBom.GetByteCount(safeText);
+            var totalJsonBytes = CountJsonStringBytes(safeText);
 
             if (totalJsonBytes <= jsonEscapedBudget)
             {
                 return new TruncatedItemView
                 {
-                    Text = rawText ?? string.Empty,
+                    Text = safeText,
                     ShownBytes = totalRawBytes,
                     TotalBytes = totalRawBytes,
                     Truncated = false
                 };
             }
 
-            var spillPath = existingSpillPath ?? SpillToScratch(env.ScratchDir, "mcp-batch-" + index.ToString(CultureInfo.InvariantCulture), rawText ?? string.Empty);
-            var markerOverhead = Utf8NoBom.GetByteCount(spillPath) + 80;
-            var rawBudget = Math.Max(48, (int)((jsonEscapedBudget - markerOverhead) * 0.92));
+            var spillPath = existingSpillPath ?? SpillToScratch(env.ScratchDir, "mcp-batch-" + index.ToString(CultureInfo.InvariantCulture), safeText);
+            var markerProbe = string.Format(CultureInfo.InvariantCulture, "\n...[{0}/{0} B | full: {1}]...\n", totalRawBytes, spillPath);
+            var markerJsonOverhead = CountJsonStringBytes(markerProbe) + 8;
+            var escapeRatio = totalRawBytes > 0 && totalJsonBytes > totalRawBytes
+                ? (double)totalRawBytes / totalJsonBytes
+                : 1.0;
+            var availableJsonBytes = Math.Max(0, jsonEscapedBudget - markerJsonOverhead);
+            var maxTruncatedRaw = Math.Max(0, totalRawBytes - 1);
+            var scaledRawBudget = (int)(availableJsonBytes * escapeRatio * 0.92);
+            var minRawBudget = Math.Min(48, maxTruncatedRaw);
+            var rawBudget = Math.Min(maxTruncatedRaw, Math.Max(minRawBudget, scaledRawBudget));
 
-            var truncated = TruncateHeadTail(rawText ?? string.Empty, rawBudget, totalRawBytes, spillPath, out var shownBytes);
+            var truncated = TruncateHeadTail(safeText, rawBudget, totalRawBytes, spillPath, out var shownBytes);
+            if (shownBytes > totalRawBytes) shownBytes = totalRawBytes;
             return new TruncatedItemView
             {
                 Text = truncated,
@@ -251,12 +261,13 @@ namespace Start.Cli.Mcp
 
         private static string TruncateHeadTail(string text, int rawBudget, int totalBytes, string spillPath, out int shownBytes)
         {
+            var effectiveBudget = Math.Min(Math.Max(0, rawBudget), Math.Max(0, totalBytes - 1));
             var lines = text.Split('\n');
-            if (lines.Length > 2)
+            if (lines.Length > 2 && effectiveBudget > 0)
             {
                 var headLines = new List<string>();
                 var tailLines = new List<string>();
-                var tailCap = Math.Max(24, rawBudget / 3);
+                var tailCap = effectiveBudget / 3;
                 var tailUsed = 0;
 
                 for (var i = lines.Length - 1; i >= 0 && tailLines.Count < 8; i--)
@@ -270,7 +281,7 @@ namespace Start.Cli.Mcp
                     tailUsed += lineBytes;
                 }
 
-                var headCap = Math.Max(24, rawBudget - tailUsed);
+                var headCap = Math.Max(0, effectiveBudget - tailUsed);
                 var headUsed = 0;
                 var headLimit = lines.Length - tailLines.Count;
                 for (var i = 0; i < headLimit; i++)
@@ -286,17 +297,18 @@ namespace Start.Cli.Mcp
                 {
                     var headStr = string.Join("\n", headLines);
                     var tailStr = string.Join("\n", tailLines);
-                    shownBytes = Utf8NoBom.GetByteCount(headStr) + Utf8NoBom.GetByteCount(tailStr);
+                    shownBytes = Math.Min(totalBytes, Utf8NoBom.GetByteCount(headStr) + Utf8NoBom.GetByteCount(tailStr));
                     var marker = string.Format(CultureInfo.InvariantCulture, "\n...[{0}/{1} B | full: {2}]...\n", shownBytes, totalBytes, spillPath);
                     return string.IsNullOrEmpty(tailStr) ? headStr + marker : headStr + marker + tailStr;
                 }
             }
 
-            var headBudget = Math.Max(24, (rawBudget * 2) / 3);
-            var tailBudget = Math.Max(16, rawBudget - headBudget);
+            var headBudget = (effectiveBudget * 2) / 3;
+            var tailBudget = Math.Max(0, effectiveBudget - headBudget);
             var head = SliceUtf8Prefix(text, headBudget);
-            var tail = SliceUtf8Suffix(text, tailBudget);
-            shownBytes = Utf8NoBom.GetByteCount(head) + Utf8NoBom.GetByteCount(tail);
+            var remainder = head.Length < text.Length ? text.Substring(head.Length) : string.Empty;
+            var tail = SliceUtf8Suffix(remainder, tailBudget);
+            shownBytes = Math.Min(totalBytes, Utf8NoBom.GetByteCount(head) + Utf8NoBom.GetByteCount(tail));
             var singleMarker = string.Format(CultureInfo.InvariantCulture, "\n...[{0}/{1} B | full: {2}]...\n", shownBytes, totalBytes, spillPath);
             return head + singleMarker + tail;
         }

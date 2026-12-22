@@ -11,6 +11,7 @@ namespace Start.Cli
     internal static class McpServer
     {
         private const string DefaultProtocolVersion = "2024-11-05";
+        internal static string ClientHostKind { get; set; }
 
         internal sealed class CliLaunchSpec
         {
@@ -121,13 +122,26 @@ namespace Start.Cli
         private static object HandleInitialize(JsonElement paramsProp)
         {
             var protocol = DefaultProtocolVersion;
-            if (paramsProp.ValueKind == JsonValueKind.Object &&
-                paramsProp.TryGetProperty("protocolVersion", out var pv) &&
-                pv.ValueKind == JsonValueKind.String &&
-                !string.IsNullOrWhiteSpace(pv.GetString()))
+            string clientName = null;
+            if (paramsProp.ValueKind == JsonValueKind.Object)
             {
-                protocol = pv.GetString().Trim();
+                if (paramsProp.TryGetProperty("protocolVersion", out var pv) &&
+                    pv.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(pv.GetString()))
+                {
+                    protocol = pv.GetString().Trim();
+                }
+
+                if (paramsProp.TryGetProperty("clientInfo", out var ci) &&
+                    ci.ValueKind == JsonValueKind.Object &&
+                    ci.TryGetProperty("name", out var cn) &&
+                    cn.ValueKind == JsonValueKind.String)
+                {
+                    clientName = cn.GetString();
+                }
             }
+
+            ClientHostKind = McpCatalog.ClassifyClientName(clientName);
 
             return new
             {
@@ -164,7 +178,7 @@ namespace Start.Cli
                 {
                     var res = HubCommands.Detect(env);
                     var json = res.RawOutput ?? HubCommands.Serialize(res.Payload);
-                    var bounded = CliOutputGuard.EnforceForCurrentHost(json, env.ScratchDir, "mcp-detect", "START_CLI_OUTPUT_LIMIT", env.GetEnv);
+                    var bounded = McpCatalog.EnforceMcpOutputGuard(env, json, "mcp-detect");
                     return McpCatalog.SerializeToolResult(idClone, bounded, res.ExitCode != 0);
                 }
 
