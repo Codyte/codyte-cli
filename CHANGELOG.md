@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0 - 2026-12-22
+- **Cross-discipline `codyte audit` (`io-manifest/v1`):** Added multi-manifest cross-discipline auditing with `--baseline`, `--compare`, `--dir`, `--strict`, and `--out`, enforcing 7 validation rules and generating offline zero-CDN FAT HTML5 reports via `--html`.
+- **Host-aware MCP `cli_batch` & truncator fixes:** Defaulted MCP `cli_batch` `maxBytes` to `9,000 B` on Antigravity, fixed truncator accounting so `shownBytes <= totalBytes` holds strictly, and bypassed the daemon pipe for shim-only verbs (`init`, `update`, `daemon`).
+
 ## 0.5.0 - 2026-12-22
 - **Cached MCP Resources (`McpResources.cs`):** Added `resources/list`, `resources/templates/list`, and `resources/read` exposing `codyte://catalog`, `codyte://<cli>/verbs`, and `codyte://<cli>/schema/<verb>` with in-memory + disk cache automatically invalidated by binary `(version, mtimeUtcTicks, size, sha256)`.
 - **ProjectProfile & single-target auto-injection (`McpTargetAutoInject.cs`):** `cli_run` / `cli_batch` automatically fills `--project`/`--file` from `.codyte.json` (`defaultTargets` / `projectFile`) or a sole matching engineering file in `cwd`, with explicit flags always winning and reporting `appliedProfile`.
