@@ -1334,17 +1334,19 @@ namespace Start.Cli
             {
                 var dir = env.ResolveProductInstallDir(p);
                 var cmd = FindInstalledCommand(env, p, dir);
-                var licPath = env.ResolveLicensePath(p);
-                var hasLic = licPath != null && File.Exists(licPath);
+                var installed = Directory.Exists(dir) && !string.IsNullOrEmpty(cmd);
+                var lic = LicenseProbe.Inspect(env, p, dir, cmd);
                 return new
                 {
                     id = p.Id,
-                    installed = Directory.Exists(dir) && !string.IsNullOrEmpty(cmd),
+                    installed,
                     executable = cmd,
-                    licensed = p.Commercial ? (bool?)hasLic : null,
-                    status = (Directory.Exists(dir) && !string.IsNullOrEmpty(cmd))
-                        ? (!p.Commercial || hasLic ? "ready" : "needs-license")
-                        : "not-installed"
+                    licensed = p.Commercial ? lic.Licensed : null,
+                    licenseState = p.Commercial ? lic.State : "not-required",
+                    licenseSource = p.Commercial ? lic.Source : null,
+                    licenseExpiresAt = p.Commercial ? lic.ExpiresAt : null,
+                    licenseReason = p.Commercial ? lic.Reason : null,
+                    status = lic.ToDoctorStatus(installed)
                 };
             }).ToArray();
 
@@ -3691,15 +3693,14 @@ namespace Start.Cli
                 var cmd = FindInstalledCommand(env, p, dir);
                 var installed = Directory.Exists(dir) && !string.IsNullOrEmpty(cmd);
                 var meta = installed ? ReadInstalledMeta(dir) : (Version: (string)null, Sha256: (string)null);
-                var licPath = env.ResolveLicensePath(p);
-                var hasLic = licPath != null && File.Exists(licPath);
-                var status = installed ? (!p.Commercial || hasLic ? "ready" : "needs-license") : "not-installed";
+                var lic = LicenseProbe.Inspect(env, p, dir, cmd);
+                var status = lic.ToDoctorStatus(installed);
                 cliRows.Add(string.Format(CultureInfo.InvariantCulture,
                     "| {0} | {1} | {2} | {3} |",
                     p.Id,
                     installed ? (meta.Version ?? "installed") : "-",
                     status,
-                    p.Commercial ? (hasLic ? "yes" : "no") : "free"));
+                    p.Commercial ? lic.State : "free"));
             }
 
             string benchSection = null;

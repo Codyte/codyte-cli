@@ -28,8 +28,34 @@ namespace Start.Cli.Tests
         private static int _passed;
         private static int _failed;
 
-        public static async Task<int> Main()
+        public static async Task<int> Main(string[] args)
         {
+            var mockPipe = Environment.GetEnvironmentVariable("MOCK_DAEMON_TEST_PIPE");
+            if (!string.IsNullOrWhiteSpace(mockPipe))
+            {
+                var isDaemonServe = args != null && Array.Exists(args, a => string.Equals(a, "--daemon-serve", StringComparison.OrdinalIgnoreCase));
+                if (!isDaemonServe)
+                {
+                    Console.WriteLine("{\"ok\":true,\"from\":\"mock-eplan-process\"}");
+                    return 0;
+                }
+
+                using (var srv = new CliDaemonServer(
+                    mockPipe,
+                    req => new CliDaemonResponse
+                    {
+                        Ok = true,
+                        ExitCode = 0,
+                        Stdout = JsonSerializer.Serialize(new { ok = true, from = "mock-eplan-daemon", args = req.Args ?? Array.Empty<string>() })
+                    },
+                    idleTimeoutMs: 10000))
+                {
+                    srv.Start();
+                    srv.WaitForExit(15000);
+                }
+                return 0;
+            }
+
             await RunAsync("HelpJson_Under9500Bytes_AndSchemaUnder2KB", TestHelpAndSchemasAsync);
             await RunAsync("SkillsInfo_ContainsEmpiricalRoiProof", TestSkillsInfoRoiAsync);
             await RunAsync("Detect_IsolatedSandbox_ReturnsZeroAndNextHints", TestDetectSandboxAsync);
@@ -62,6 +88,9 @@ namespace Start.Cli.Tests
             await RunAsync("A1_ProjCmd_PreservesNonZeroExitCodes", TestProjCmdExitCodePropagationAsync);
             await RunAsync("Eplan_CatalogEntry_Detection_Audit_And_DryRunVerbs", TestEplanCatalogAndDetectionAsync);
             await RunAsync("SelfUpdate_LockedExe_RenamesAsideAndInstallsNewExe", TestSelfUpdateLockedExeRenameAsideAsync);
+            await RunAsync("Mcp_CliBatch_AutoDaemon_DefaultOnDuplicate_And_OptOut", TestMcpCliBatchAutoDaemonAsync);
+            await RunAsync("Mcp_CliBatch_CrossCliParallel_PreservesIndices", TestMcpCliBatchCrossCliParallelAndOrderAsync);
+            await RunAsync("Doctor_DistinguishesValidExpiredMissingUnverifiedLicenses", TestDoctorLicenseStatesAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -2082,6 +2111,330 @@ namespace Start.Cli.Tests
                 }
             }
             finally { Cleanup(root); }
+        }
+
+        private static async Task TestMcpCliBatchAutoDaemonAsync()
+        {
+            var env = CreateSandbox(out var root);
+            var pipeName = "start-cli-test-batch-auto-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            try
+            {
+                // 1. Verify tool descriptions include eplan and cli_batch exposes autoDaemon.
+                var listResp = await McpServer.HandleLineAsync(env, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}");
+                using (var doc = JsonDocument.Parse(listResp))
+                {
+                    var tools = doc.RootElement.GetProperty("result").GetProperty("tools");
+                    foreach (var tool in tools.EnumerateArray())
+                    {
+                        var name = tool.GetProperty("name").GetString();
+                        if (name == "cli_run" || name == "cli_batch" || name == "cli_daemon")
+                        {
+                            var rawTool = tool.GetRawText();
+                            Assert(rawTool.Contains("eplan"), name + " tool metadata must list eplan");
+                        }
+                        if (name == "cli_batch")
+                        {
+                            Assert(tool.GetProperty("inputSchema").GetProperty("properties").TryGetProperty("autoDaemon", out _),
+                                "cli_batch schema must expose autoDaemon");
+                        }
+                    }
+                }
+
+                // 2. Stage mock eplan.exe apphost (copied Start.Cli.Tests.exe + companion runtime files).
+                var eplanScripts = Path.Combine(env.InstallRoot, "eplan-cli", "scripts");
+                Directory.CreateDirectory(eplanScripts);
+                var baseDir = AppContext.BaseDirectory;
+                var testExe = Path.Combine(baseDir, "Start.Cli.Tests.exe");
+                if (!File.Exists(testExe))
+                    throw new InvalidOperationException("Missing test apphost: " + testExe);
+                File.Copy(testExe, Path.Combine(eplanScripts, "eplan.exe"), overwrite: true);
+                foreach (var srcFile in Directory.GetFiles(baseDir))
+                {
+                    var ext = Path.GetExtension(srcFile).ToLowerInvariant();
+                    if (ext == ".dll" || ext == ".json" || ext == ".pdb")
+                        File.Copy(srcFile, Path.Combine(eplanScripts, Path.GetFileName(srcFile)), overwrite: true);
+                }
+
+                env.GetEnv = k =>
+                {
+                    if (k == "START_CLI_PIPE_EPLAN") return pipeName;
+                    if (k == "MOCK_DAEMON_TEST_PIPE") return pipeName;
+                    if (k == "EPLAN_CLI_HOME") return Path.Combine(env.InstallRoot, "eplan-cli");
+                    if (k == "ANTIGRAVITY_AGENT") return "1";
+                    return null;
+                };
+
+                var prevMock = Environment.GetEnvironmentVariable("MOCK_DAEMON_TEST_PIPE");
+                Environment.SetEnvironmentVariable("MOCK_DAEMON_TEST_PIPE", pipeName);
+                try
+                {
+                    // 3. Default autoDaemon on 2 eplan calls -> daemon auto-started, both calls use transport=daemon.
+                    var autoReq = JsonSerializer.Serialize(new
+                    {
+                        jsonrpc = "2.0",
+                        id = 2,
+                        method = "tools/call",
+                        @params = new
+                        {
+                            name = "cli_batch",
+                            arguments = new
+                            {
+                                calls = new object[]
+                                {
+                                    new { cli = "eplan", args = new[] { "diag", "--brief" } },
+                                    new { cli = "eplan", args = new[] { "help", "--json" } }
+                                }
+                            }
+                        }
+                    });
+                    var autoResp = await McpServer.HandleLineAsync(env, autoReq);
+                    using (var doc = JsonDocument.Parse(autoResp))
+                    {
+                        var res = doc.RootElement.GetProperty("result");
+                        Assert(!res.GetProperty("isError").GetBoolean(), "autoDaemon cli_batch succeeded: " + autoResp);
+                        using (var p = JsonDocument.Parse(res.GetProperty("content")[0].GetProperty("text").GetString()))
+                        {
+                            var results = p.RootElement.GetProperty("results");
+                            Assert(results.GetArrayLength() == 2, "2 results returned");
+                            Assert(results[0].GetProperty("transport").GetString() == "daemon", "1st eplan call warmed daemon: " + autoResp);
+                            Assert(results[1].GetProperty("transport").GetString() == "daemon", "2nd eplan call used transport=daemon: " + autoResp);
+                        }
+                    }
+
+                    // Stop daemon before testing explicit autoDaemon=false.
+                    await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_daemon\",\"arguments\":{\"cli\":\"eplan\",\"action\":\"stop\"}}}");
+                    await Task.Delay(150);
+
+                    // 4. Explicit autoDaemon=false -> neither call starts daemon; both use transport=process.
+                    var optOutReq = JsonSerializer.Serialize(new
+                    {
+                        jsonrpc = "2.0",
+                        id = 4,
+                        method = "tools/call",
+                        @params = new
+                        {
+                            name = "cli_batch",
+                            arguments = new
+                            {
+                                autoDaemon = false,
+                                calls = new object[]
+                                {
+                                    new { cli = "eplan", args = new[] { "diag", "--brief" } },
+                                    new { cli = "eplan", args = new[] { "help", "--json" } }
+                                }
+                            }
+                        }
+                    });
+                    var optOutResp = await McpServer.HandleLineAsync(env, optOutReq);
+                    using (var doc = JsonDocument.Parse(optOutResp))
+                    {
+                        var res = doc.RootElement.GetProperty("result");
+                        Assert(!res.GetProperty("isError").GetBoolean(), "autoDaemon=false cli_batch succeeded: " + optOutResp);
+                        using (var p = JsonDocument.Parse(res.GetProperty("content")[0].GetProperty("text").GetString()))
+                        {
+                            var results = p.RootElement.GetProperty("results");
+                            Assert(results[0].GetProperty("transport").GetString() == "process", "opt-out call 0 used process");
+                            Assert(results[1].GetProperty("transport").GetString() == "process", "opt-out call 1 used process");
+                        }
+                    }
+                }
+                finally
+                {
+                    await McpServer.HandleLineAsync(env,
+                        "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"tools/call\",\"params\":{\"name\":\"cli_daemon\",\"arguments\":{\"cli\":\"eplan\",\"action\":\"stop\"}}}");
+                    Environment.SetEnvironmentVariable("MOCK_DAEMON_TEST_PIPE", prevMock);
+                }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestMcpCliBatchCrossCliParallelAndOrderAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                var solidDir = Path.Combine(env.InstallRoot, "solidworks-cli");
+                Directory.CreateDirectory(cadDir);
+                Directory.CreateDirectory(solidDir);
+                File.WriteAllText(Path.Combine(cadDir, "cad.cmd"), "@echo off\r\n");
+                File.WriteAllText(Path.Combine(solidDir, "solid.cmd"), "@echo off\r\n");
+
+                env.GetEnv = k =>
+                {
+                    if (k == "START_CLI_PIPE_CAD") return "start-cli-absent-par-cad-" + Guid.NewGuid().ToString("N");
+                    if (k == "START_CLI_PIPE_SOLID") return "start-cli-absent-par-solid-" + Guid.NewGuid().ToString("N");
+                    if (k == "ANTIGRAVITY_AGENT") return "1";
+                    return null;
+                };
+
+                var barrier = new Barrier(2);
+                var cadFirstDone = 0;
+                var cadOrderViolated = 0;
+
+                env.RunProcess = (exe, args, wd) =>
+                {
+                    var joined = string.Join(" ", args ?? Array.Empty<string>());
+                    if (joined.Contains("cad-first"))
+                    {
+                        if (!barrier.SignalAndWait(3000))
+                            throw new TimeoutException("cad-first did not run concurrently with solid-only");
+                        Thread.Sleep(40);
+                        Volatile.Write(ref cadFirstDone, 1);
+                        return new ProcessResult { ExitCode = 0, StdOut = "{\"call\":\"cad-0\"}" };
+                    }
+                    if (joined.Contains("solid-only"))
+                    {
+                        if (!barrier.SignalAndWait(3000))
+                            throw new TimeoutException("solid-only did not run concurrently with cad-first");
+                        return new ProcessResult { ExitCode = 0, StdOut = "{\"call\":\"solid-1\"}" };
+                    }
+                    if (joined.Contains("cad-second"))
+                    {
+                        if (Volatile.Read(ref cadFirstDone) != 1)
+                            Volatile.Write(ref cadOrderViolated, 1);
+                        return new ProcessResult { ExitCode = 0, StdOut = "{\"call\":\"cad-2\"}" };
+                    }
+                    return new ProcessResult { ExitCode = 1, StdErr = "unexpected: " + joined };
+                };
+
+                var reqJson = JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0",
+                    id = 55,
+                    method = "tools/call",
+                    @params = new
+                    {
+                        name = "cli_batch",
+                        arguments = new
+                        {
+                            parallel = true,
+                            autoDaemon = false,
+                            calls = new object[]
+                            {
+                                new { cli = "cad", args = new[] { "cad-first" } },
+                                new { cli = "solid", args = new[] { "solid-only" } },
+                                new { cli = "cad", args = new[] { "cad-second" } }
+                            }
+                        }
+                    }
+                });
+
+                var respLine = await McpServer.HandleLineAsync(env, reqJson);
+                Assert(Volatile.Read(ref cadOrderViolated) == 0, "same-CLI calls must stay serialized in order");
+                using (var doc = JsonDocument.Parse(respLine))
+                {
+                    var res = doc.RootElement.GetProperty("result");
+                    Assert(!res.GetProperty("isError").GetBoolean(), "parallel cli_batch succeeded: " + respLine);
+                    using (var p = JsonDocument.Parse(res.GetProperty("content")[0].GetProperty("text").GetString()))
+                    {
+                        var results = p.RootElement.GetProperty("results");
+                        Assert(results.GetArrayLength() == 3, "3 ordered results");
+                        Assert(results[0].GetProperty("index").GetInt32() == 0 && results[0].GetProperty("output").GetString().Contains("cad-0"), "index 0 preserved");
+                        Assert(results[1].GetProperty("index").GetInt32() == 1 && results[1].GetProperty("output").GetString().Contains("solid-1"), "index 1 preserved");
+                        Assert(results[2].GetProperty("index").GetInt32() == 2 && results[2].GetProperty("output").GetString().Contains("cad-2"), "index 2 preserved");
+                    }
+                }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static string MakeMockTwoLineLic(string kvPayload)
+        {
+            var b64Payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(kvPayload));
+            var b64Sig = Convert.ToBase64String(Encoding.UTF8.GetBytes("mock-sig"));
+            return b64Payload + "\n" + b64Sig + "\n";
+        }
+
+        private static Task TestDoctorLicenseStatesAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                void InstallDummy(string folder, string cmd)
+                {
+                    var d = Path.Combine(env.InstallRoot, folder);
+                    Directory.CreateDirectory(d);
+                    File.WriteAllText(Path.Combine(d, cmd + ".cmd"), "@echo off\r\n");
+                }
+
+                InstallDummy("autocad-cli", "cad");
+                InstallDummy("solidworks-cli", "solid");
+                InstallDummy("tia-portal-cli", "tia");
+                InstallDummy("codesys-cli", "codesys");
+                InstallDummy("eplan-cli", "eplan");
+                InstallDummy("elipse-cli", "elipse");
+                InstallDummy("revit-cli", "revit");
+                InstallDummy("proj-cli", "proj");
+
+                // Local .lic fixtures
+                File.WriteAllText(Path.Combine(env.InstallRoot, "autocad-cli", "cad.lic"),
+                    MakeMockTwoLineLic("product=cad-cli\ncustomer=test\nmachine=any\nissued=2019-12-01\nexpires=2020-01-01\n"));
+                File.WriteAllText(Path.Combine(env.InstallRoot, "eplan-cli", "eplan.lic"),
+                    MakeMockTwoLineLic("product=eplan-cli\ncustomer=test\nmachine=any\nissued=2026-01-01\nexpires=2099-12-31\n"));
+                File.WriteAllText(Path.Combine(env.InstallRoot, "elipse-cli", "elipse.lic"),
+                    "OPAQUE-UNVERIFIABLE-LICENSE-BLOB");
+
+                env.RunProcess = (exe, args, wd) =>
+                {
+                    var joined = string.Join(" ", args ?? Array.Empty<string>());
+                    if (joined.Contains("solid.cmd") && joined.Contains("diag"))
+                        return new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true,\"data\":{\"license\":{\"state\":\"valid\",\"expiresAt\":\"2099-12-31\"}}}" };
+                    if (joined.Contains("tia.cmd") && joined.Contains("diag"))
+                        return new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true,\"license\":{\"state\":\"expired\",\"expiresAt\":\"2024-06-01\",\"reason\":\"trial ended\"}}" };
+                    if (joined.Contains("revit.cmd") && joined.Contains("diag"))
+                        return new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true,\"license\":{\"state\":\"valid\",\"expiresAt\":\"2020-01-01\"}}" };
+                    return new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true}" };
+                };
+
+                var docRes = HubCommands.Doctor(env, new[] { "--all" });
+                Assert(docRes.ExitCode == 0, "doctor --all exits 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(docRes.Payload)))
+                {
+                    var byId = new Dictionary<string, JsonElement>();
+                    foreach (var item in doc.RootElement.GetProperty("clis").EnumerateArray())
+                        byId[item.GetProperty("id").GetString()] = item;
+
+                    // cad: local expired .lic -> MUST be expired and status != ready
+                    Assert(byId["cad"].GetProperty("licenseState").GetString() == "expired", "cad licenseState=expired");
+                    Assert(!byId["cad"].GetProperty("licensed").GetBoolean(), "cad licensed=false");
+                    Assert(byId["cad"].GetProperty("status").GetString() != "ready", "cad expired must NOT be ready");
+
+                    // solid: CLI confirmed valid -> ready
+                    Assert(byId["solid"].GetProperty("licenseState").GetString() == "valid", "solid licenseState=valid");
+                    Assert(byId["solid"].GetProperty("licensed").GetBoolean(), "solid licensed=true");
+                    Assert(byId["solid"].GetProperty("status").GetString() == "ready", "solid status=ready");
+
+                    // tia: CLI confirmed expired -> license-expired
+                    Assert(byId["tia"].GetProperty("licenseState").GetString() == "expired", "tia licenseState=expired");
+                    Assert(!byId["tia"].GetProperty("licensed").GetBoolean(), "tia licensed=false");
+                    Assert(byId["tia"].GetProperty("status").GetString() == "license-expired", "tia status=license-expired");
+
+                    // revit: CLI claimed valid with past expiresAt -> downgraded to expired
+                    Assert(byId["revit"].GetProperty("licenseState").GetString() == "expired", "revit past expiresAt downgraded to expired");
+                    Assert(byId["revit"].GetProperty("status").GetString() != "ready", "revit expired must NOT be ready");
+
+                    // codesys: no .lic -> missing
+                    Assert(byId["codesys"].GetProperty("licenseState").GetString() == "missing", "codesys licenseState=missing");
+                    Assert(!byId["codesys"].GetProperty("licensed").GetBoolean(), "codesys licensed=false");
+                    Assert(byId["codesys"].GetProperty("status").GetString() == "needs-license", "codesys status=needs-license");
+
+                    // eplan: future .lic on disk, CLI didn't verify -> unverified (never ready / never licensed=true)
+                    Assert(byId["eplan"].GetProperty("licenseState").GetString() == "unverified", "eplan licenseState=unverified");
+                    Assert(byId["eplan"].GetProperty("licensed").ValueKind == JsonValueKind.Null, "eplan licensed=null");
+                    Assert(byId["eplan"].GetProperty("status").GetString() != "ready", "eplan unverified must NOT be ready");
+
+                    // elipse: opaque blob -> unverified
+                    Assert(byId["elipse"].GetProperty("licenseState").GetString() == "unverified", "elipse licenseState=unverified");
+                    Assert(byId["elipse"].GetProperty("status").GetString() != "ready", "elipse unverified must NOT be ready");
+
+                    // proj: free -> ready
+                    Assert(byId["proj"].GetProperty("status").GetString() == "ready", "proj status=ready");
+                }
+            }
+            finally { Cleanup(root); }
+            return Task.CompletedTask;
         }
     }
 }
