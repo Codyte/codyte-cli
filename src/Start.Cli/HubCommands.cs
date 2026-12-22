@@ -1554,21 +1554,42 @@ namespace Start.Cli
 
                 var staged = false;
                 string stagedDir = null;
+                string backupExe = null;
                 try
                 {
                     Directory.CreateDirectory(hubDir);
+                    CleanupStaleExeBackups(hubDir);
                     try
                     {
                         ExtractZipSafe(tmpZip, hubDir);
                         WriteInstalledMeta(hubDir, latestVer ?? "unknown", actualSha);
                     }
-                    catch (IOException)
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                     {
-                        // Running codyte.exe is locked on Windows: stage cleanly without clobbering.
-                        staged = true;
-                        stagedDir = Path.Combine(hubDir, ".pending-update");
-                        Directory.CreateDirectory(stagedDir);
-                        ExtractZipSafe(tmpZip, stagedDir);
+                        // Running codyte.exe is locked on Windows: rename it aside in the same folder
+                        // (Windows allows renaming a running exe) and install the new binary in place.
+                        if (TryMoveLockedExeAside(hubDir, currentVer, out backupExe))
+                        {
+                            try
+                            {
+                                ExtractZipSafe(tmpZip, hubDir);
+                                WriteInstalledMeta(hubDir, latestVer ?? "unknown", actualSha);
+                            }
+                            catch (Exception ex2) when (ex2 is IOException || ex2 is UnauthorizedAccessException)
+                            {
+                                staged = true;
+                                stagedDir = Path.Combine(hubDir, ".pending-update");
+                                Directory.CreateDirectory(stagedDir);
+                                ExtractZipSafe(tmpZip, stagedDir);
+                            }
+                        }
+                        else
+                        {
+                            staged = true;
+                            stagedDir = Path.Combine(hubDir, ".pending-update");
+                            Directory.CreateDirectory(stagedDir);
+                            ExtractZipSafe(tmpZip, stagedDir);
+                        }
                     }
                 }
                 finally
@@ -1585,6 +1606,7 @@ namespace Start.Cli
                     sha256 = actualSha,
                     staged,
                     stagedDir,
+                    backupExe,
                     pathPreserved = true
                 }, false);
             }
@@ -1599,6 +1621,43 @@ namespace Start.Cli
                     error = ex.Message,
                     pathPreserved = true
                 }, true);
+            }
+        }
+
+        private static void CleanupStaleExeBackups(string hubDir)
+        {
+            try
+            {
+                foreach (var old in Directory.GetFiles(hubDir, "codyte.exe.*.old"))
+                {
+                    try { File.Delete(old); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static bool TryMoveLockedExeAside(string hubDir, string currentVer, out string backupPath)
+        {
+            backupPath = null;
+            var exePath = Path.Combine(hubDir, "codyte.exe");
+            if (!File.Exists(exePath))
+                return false;
+
+            var safeVer = string.IsNullOrWhiteSpace(currentVer) ? "prev" : currentVer.Replace('/', '_').Replace('\\', '_');
+            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+            var candidate = Path.Combine(hubDir, "codyte.exe." + safeVer + "-" + stamp + ".old");
+            if (File.Exists(candidate))
+                candidate = Path.Combine(hubDir, "codyte.exe." + safeVer + "-" + stamp + "-" + Guid.NewGuid().ToString("N").Substring(0, 6) + ".old");
+
+            try
+            {
+                File.Move(exePath, candidate);
+                backupPath = candidate;
+                return true;
+            }
+            catch
+            {
+                return false;
             }
         }
 

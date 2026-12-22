@@ -61,6 +61,7 @@ namespace Start.Cli.Tests
             await RunAsync("A6_TraceCapabilities_WinccClassic_ApprovedSources_And_BenchParity", TestA6TraceCapabilitiesAndBenchParityAsync);
             await RunAsync("A1_ProjCmd_PreservesNonZeroExitCodes", TestProjCmdExitCodePropagationAsync);
             await RunAsync("Eplan_CatalogEntry_Detection_Audit_And_DryRunVerbs", TestEplanCatalogAndDetectionAsync);
+            await RunAsync("SelfUpdate_LockedExe_RenamesAsideAndInstallsNewExe", TestSelfUpdateLockedExeRenameAsideAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -2037,6 +2038,50 @@ namespace Start.Cli.Tests
                 Assert(lic.ExitCode == 0 && HubCommands.Serialize(lic.Payload).Contains("/eplan-cli/cli-trial/pickup"), "license dry-run accepts eplan");
             }
             finally { Cleanup(rootReg); }
+        }
+
+        private static async Task TestSelfUpdateLockedExeRenameAsideAsync()
+        {
+            var newExeBytes = Encoding.ASCII.GetBytes("NEW-CODYTE-EXE-9.9.9");
+            var hubZip = MakeZip(("codyte.exe", "NEW-CODYTE-EXE-9.9.9"), ("SKILL.md", "# Codyte v9.9.9\n"));
+            var hubSha = HubCommands.ComputeSha256Hex(hubZip);
+
+            var handler = new MockHttpHandler(req =>
+            {
+                var p = req.RequestUri.AbsolutePath;
+                if (p == "/codyte/latest.json")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "9.9.9", sha256 = hubSha }), Encoding.UTF8, "application/json") };
+                if (p == "/codyte/pacote.zip")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(hubZip) };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var env = CreateSandbox(out var root, handler);
+            try
+            {
+                var hubDir = Path.Combine(env.InstallRoot, "codyte-cli");
+                Directory.CreateDirectory(hubDir);
+                var exePath = Path.Combine(hubDir, "codyte.exe");
+                File.WriteAllText(exePath, "OLD-RUNNING-CODYTE-EXE", Encoding.ASCII);
+
+                // Simulate Windows running executable lock: open for Read with FileShare.Read | FileShare.Delete (blocks overwrite, allows rename)
+                using (var lockStream = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                {
+                    var res = await HubCommands.UpdateAsync(env, new[] { "codyte", "--apply" });
+                    Assert(res.ExitCode == 0, "locked self-update exit 0");
+                    var json = HubCommands.Serialize(res.Payload);
+                    Assert(json.Contains("\"status\":\"updated\""), "status updated: " + json);
+                    Assert(json.Contains("\"staged\":false"), "must not fall back to .pending-update: " + json);
+                    Assert(json.Contains(".old"), "backupExe must be recorded: " + json);
+
+                    var updatedBytes = File.ReadAllBytes(exePath);
+                    Assert(Encoding.ASCII.GetString(updatedBytes) == Encoding.ASCII.GetString(newExeBytes), "new codyte.exe installed in place");
+
+                    var backups = Directory.GetFiles(hubDir, "codyte.exe.*.old");
+                    Assert(backups.Length == 1, "old locked exe moved aside to backup");
+                }
+            }
+            finally { Cleanup(root); }
         }
     }
 }

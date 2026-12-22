@@ -49,6 +49,25 @@ try {
     if (-not (Test-Path -LiteralPath $hubDir)) {
         New-Item -ItemType Directory -Path $hubDir -Force | Out-Null
     }
+    Get-ChildItem -LiteralPath $hubDir -Filter 'codyte.exe.*.old' -ErrorAction SilentlyContinue | ForEach-Object {
+        Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+    }
+    $existingExe = Join-Path $hubDir 'codyte.exe'
+    if (Test-Path -LiteralPath $existingExe) {
+        $isLocked = $false
+        try {
+            $fs = [System.IO.File]::Open($existingExe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            $fs.Close()
+        } catch {
+            $isLocked = $true
+        }
+        if ($isLocked) {
+            $stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
+            $backupExe = Join-Path $hubDir ("codyte.exe.$stamp.old")
+            Move-Item -LiteralPath $existingExe -Destination $backupExe -Force
+            Write-Host "[Codyte] Running codyte.exe locked; moved aside to $backupExe"
+        }
+    }
     Expand-Archive -Path $tmpZip -DestinationPath $hubDir -Force
 
     if (-not (Test-Path -LiteralPath $BinDir)) {
