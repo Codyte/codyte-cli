@@ -62,7 +62,7 @@ namespace Start.Cli
                 return string.Format("{0}.{1}.{2}", ver.Major, ver.Minor, patch);
             }
 
-            return "0.7.0";
+            return "0.0.0";
         }
 
         public static readonly ProductSpec HubProduct = new ProductSpec

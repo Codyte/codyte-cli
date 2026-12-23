@@ -36,7 +36,9 @@ jobs:
         shell: pwsh
         run: |
           $outDir = Join-Path $env:RUNNER_TEMP 'codyte-ci-pack'
-          pwsh -NoProfile -File scripts/pack.ps1 -OutDir $outDir -Version '0.7.0'
+          pwsh -NoProfile -File scripts/pack.ps1 -OutDir $outDir
+          $shaFiles = Get-ChildItem -Path $outDir -Filter '*.zip.sha256'
+          if ($shaFiles.Count -lt 1) { throw 'Missing .zip.sha256 output from pack.ps1' }
 
       - name: Scan tracked files for internal paths and secrets
         shell: pwsh

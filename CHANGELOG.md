@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0 - 2026-12-23
+- **Client-ready FAT `.xlsx` workbook (`codyte audit --xlsx <out.xlsx>`):** Pure C# OpenXML generator (zero external NuGet packages) emitting 4 styled tabs (`Resumo FAT`, `Divergências`, `Matriz IO`, `Checklist Loop Test`) with auto-filters, frozen headers, and XML control-char sanitization. Updated default baseline priority to `proj -> eplan -> PLC (tia/codesys/twincat) -> SCADA (elipse/ignition) -> cad`.
+- **Cross-vendor I/O converter (`codyte convert`):** Safe dry-run by default (`--apply` writes files) converting `io-manifest/v1` JSON into TwinCAT 3 `.TcGVL`, Ignition 8.1/8.3 `tags.json`, CODESYS PLCopen TC6 `GVL_IO.xml`, TIA Portal `PLC_Tags.csv`, and Elipse E3 `Elipse_Tags.csv` with deterministic type mapping and identifier sanitization (`<= 9,000 B` inline JSON).
+- **Curated workflow recipes (`codyte recipe [list|<id>]`):** 10 high-signal engineering + AI agent recipes (`pre-fat-audit`, `loop-test-pack`, `rev-diff-report`, `plc-to-scada-sync`, `cross-vendor-migrate`, `alarm-safety-audit`, `bom-consolidate`, `spec-to-plc-verify`, `as-built-pack`, `airgapped-install`), every single recipe strictly `<= 2,000 B` UTF-8.
+- **Kaizen packaging & single-source versioning:** `scripts/pack.ps1` now reads `<Version>` directly from `Start.Cli.csproj` and emits `<zip>.sha256`; `Catalog.HubVersion`, CI, and tests share `Start.Cli.csproj` as the sole version source of truth.
+
 ## 0.7.0 - 2026-12-23
 - **9 commercial CLIs in hub catalog (`Ignition-CLI` & `TwinCAT-CLI`):** Added `ignition` (`Ignition-CLI`) and `twincat` (`TwinCAT-CLI`) to the hub catalog, install/trial/bench/help commands, and MCP single-target auto-injection (`McpTargetAutoInject.cs`).
 - **Suite detection (`codyte detect`):** Added Inductive Automation Ignition and Beckhoff TwinCAT 3 environment detection.

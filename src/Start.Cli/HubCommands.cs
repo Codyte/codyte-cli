@@ -64,6 +64,8 @@ namespace Start.Cli
 
         public static CommandOutput Proj(HubEnvironment env, string[] args) => ProfileCommand.Proj(env, args);
         public static CommandOutput Audit(HubEnvironment env, string[] args) => AuditCommand.Audit(env, args);
+        public static CommandOutput Convert(HubEnvironment env, string[] args) => ConvertCommand.Convert(env, args);
+        public static CommandOutput Recipe(string[] args) => RecipeCommand.Recipe(args);
         public static CommandOutput Fat(HubEnvironment env, string[] args) => ProfileCommand.Fat(env, args);
         public static CommandOutput Profile(HubEnvironment env, string[] args) => ProfileCommand.Profile(env, args);
 
@@ -138,7 +140,7 @@ namespace Start.Cli
             {
                 var a = args[i];
                 if (string.IsNullOrEmpty(a)) continue;
-                if (a == "--email" || a == "--timeout" || a == "--file" || a == "--pickup" || a == "--host" || a == "--manifest" || a == "--baseline" || a == "--scenario" || a == "--runs" || a == "--args" || a == "--compare" || a == "--dir" || a == "--db" || a == "--out" || a == "--html" || a == "--max-findings" || a == "--bench" || a == "--cli" || a == "--format")
+                if (a == "--email" || a == "--timeout" || a == "--file" || a == "--pickup" || a == "--host" || a == "--manifest" || a == "--baseline" || a == "--scenario" || a == "--runs" || a == "--args" || a == "--compare" || a == "--dir" || a == "--db" || a == "--out" || a == "--html" || a == "--xlsx" || a == "--max-findings" || a == "--bench" || a == "--cli" || a == "--format" || a == "--from" || a == "--to" || a == "--gvl" || a == "--folder" || a == "--provider")
                 {
                     i++;
                     continue;

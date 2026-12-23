@@ -47,6 +47,8 @@ namespace Start.Cli
                 case "skills":  return await HubCommands.SkillsAsync(env, rest).ConfigureAwait(false);
                 case "proj":    return HubCommands.Proj(env, rest);
                 case "audit":   return HubCommands.Audit(env, rest);
+                case "convert": return HubCommands.Convert(env, rest);
+                case "recipe":  return HubCommands.Recipe(rest);
                 case "fat":     return HubCommands.Fat(env, rest);
                 case "profile": return HubCommands.Profile(env, rest);
                 case "trace":   return HubCommands.Trace(env, rest);

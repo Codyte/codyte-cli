@@ -27,6 +27,7 @@ namespace Start.Cli.Commands
             var dirOpt = HubCommands.GetOption(safeArgs, "--dir");
             var outOpt = HubCommands.GetOption(safeArgs, "--out");
             var htmlOpt = HubCommands.GetOption(safeArgs, "--html");
+            var xlsxOpt = HubCommands.GetOption(safeArgs, "--xlsx");
             var maxFindingsOpt = HubCommands.GetOption(safeArgs, "--max-findings");
             var strict = HubCommands.HasFlag(safeArgs, "--strict");
             var dryRun = HubCommands.HasFlag(safeArgs, "--dry-run");
@@ -48,6 +49,7 @@ namespace Start.Cli.Commands
                 || !string.IsNullOrWhiteSpace(dirOpt)
                 || !string.IsNullOrWhiteSpace(outOpt)
                 || !string.IsNullOrWhiteSpace(htmlOpt)
+                || !string.IsNullOrWhiteSpace(xlsxOpt)
                 || strict
                 || dryRun
                 || !string.IsNullOrWhiteSpace(maxFindingsOpt);
@@ -137,8 +139,9 @@ namespace Start.Cli.Commands
 
             var resolvedOut = !string.IsNullOrWhiteSpace(outOpt) ? Path.GetFullPath(outOpt) : null;
             var resolvedHtml = !string.IsNullOrWhiteSpace(htmlOpt) ? Path.GetFullPath(htmlOpt) : null;
+            var resolvedXlsx = !string.IsNullOrWhiteSpace(xlsxOpt) ? Path.GetFullPath(xlsxOpt) : null;
 
-            var fullReport = AuditEngine.Compare(baseline, targets, strict, dryRun, resolvedOut, resolvedHtml);
+            var fullReport = AuditEngine.Compare(baseline, targets, strict, dryRun, resolvedOut, resolvedHtml, resolvedXlsx);
 
             if (!dryRun)
             {
@@ -169,6 +172,19 @@ namespace Start.Cli.Commands
                     catch (Exception ex)
                     {
                         return HubCommands.Error(1, "audit", "Failed to write --html report '" + resolvedHtml + "': " + ex.Message,
+                            new[] { "Check write permissions and retry." });
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(resolvedXlsx))
+                {
+                    try
+                    {
+                        AuditXlsxReport.WriteFile(resolvedXlsx, fullReport, baseline, targets);
+                    }
+                    catch (Exception ex)
+                    {
+                        return HubCommands.Error(1, "audit", "Failed to write --xlsx workbook '" + resolvedXlsx + "': " + ex.Message,
                             new[] { "Check write permissions and retry." });
                     }
                 }

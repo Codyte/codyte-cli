@@ -110,6 +110,7 @@ namespace Start.Cli.Commands
         public bool Truncated { get; set; }
         public string OutFile { get; set; }
         public string HtmlFile { get; set; }
+        public string XlsxFile { get; set; }
         public string[] Next { get; set; }
     }
 
@@ -135,7 +136,7 @@ namespace Start.Cli.Commands
             ".git", ".vs", "bin", "obj", "node_modules", ".handoff", "dist"
         };
 
-        private static readonly string[] BaselinePriority = new[] { "tia", "codesys", "twincat", "eplan" };
+        private static readonly string[] BaselinePriority = new[] { "proj", "eplan", "tia", "codesys", "twincat", "elipse", "ignition", "cad" };
 
         private static readonly Dictionary<string, int> RuleOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
         {
@@ -294,7 +295,8 @@ namespace Start.Cli.Commands
             bool strict,
             bool dryRun,
             string outFile,
-            string htmlFile)
+            string htmlFile,
+            string xlsxFile = null)
         {
             var safeTargets = targets ?? new List<LoadedManifest>();
             var allFindings = new List<AuditFinding>();
@@ -533,6 +535,8 @@ namespace Start.Cli.Commands
             var nextHints = new List<string>();
             if (string.IsNullOrWhiteSpace(htmlFile) && allFindings.Count > 0)
                 nextHints.Add("Re-run with --html audit-report.html to generate an offline FAT report.");
+            if (string.IsNullOrWhiteSpace(xlsxFile) && allFindings.Count > 0)
+                nextHints.Add("Re-run with --xlsx fat-audit.xlsx to export the 4-tab FAT & Loop-Test workbook.");
             if (string.IsNullOrWhiteSpace(outFile) && allFindings.Count > 0)
                 nextHints.Add("Re-run with --out audit-full.json to export untruncated JSON findings.");
             if (!strict && errorCount > 0)
@@ -569,6 +573,7 @@ namespace Start.Cli.Commands
                 Truncated = false,
                 OutFile = outFile,
                 HtmlFile = htmlFile,
+                XlsxFile = xlsxFile,
                 Next = nextHints.ToArray()
             };
         }
@@ -628,6 +633,7 @@ namespace Start.Cli.Commands
                 Truncated = sliced.Count < source.Findings.Count,
                 OutFile = source.OutFile,
                 HtmlFile = source.HtmlFile,
+                XlsxFile = source.XlsxFile,
                 Next = source.Next
             };
         }

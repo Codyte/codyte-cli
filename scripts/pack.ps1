@@ -1,6 +1,6 @@
 param(
     [string]$OutDir = '',
-    [string]$Version = '0.7.0',
+    [string]$Version = '',
     [switch]$SelfContained,
     [string]$SigningHelperPath = '',
     [switch]$SkipSigning
@@ -8,6 +8,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+$proj = Join-Path $repoRoot 'src\Start.Cli\Start.Cli.csproj'
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    [xml]$projXml = Get-Content -LiteralPath $proj -Raw
+    $Version = ([string]$projXml.Project.PropertyGroup.Version | Select-Object -First 1).Trim()
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        throw "Failed to resolve <Version> from $proj"
+    }
+}
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $repoRoot 'dist'
 }
@@ -15,7 +23,6 @@ $stageDir = Join-Path $OutDir 'stage'
 if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
-$proj = Join-Path $repoRoot 'src\Start.Cli\Start.Cli.csproj'
 $pubArgs = @(
     'publish', $proj,
     '-c', 'Release',
@@ -72,6 +79,10 @@ Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -Comp
 $sha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $sizeBytes = (Get-Item -LiteralPath $zipPath).Length
 
+$shaFilePath = "$zipPath.sha256"
+$zipLeaf = Split-Path -Leaf $zipPath
+Set-Content -Path $shaFilePath -Value "$sha  $zipLeaf" -Encoding utf8NoBOM
+
 $latest = [ordered]@{
     product = 'codyte-cli'
     version = $Version
@@ -82,4 +93,4 @@ $latest = [ordered]@{
 } | ConvertTo-Json -Depth 4
 Set-Content -Path (Join-Path $OutDir 'latest.json') -Value $latest -Encoding utf8NoBOM
 
-Write-Output "Packed $zipPath ($sizeBytes bytes, sha256=$sha, signing=$signingStatus)"
+Write-Output "Packed $zipPath ($sizeBytes bytes, sha256=$sha, shaFile=$shaFilePath, signing=$signingStatus)"

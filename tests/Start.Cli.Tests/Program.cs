@@ -106,6 +106,10 @@ namespace Start.Cli.Tests
             await RunAsync("Audit_DryRun_DoesNotWriteFiles", AuditTests.TestDryRunDoesNotWriteFilesAsync);
             await RunAsync("Audit_InlineOutputCap_StrictlyUnder9000Bytes", AuditTests.TestInlineCapStrictlyUnder9000BytesAsync);
             await RunAsync("Audit_TwinCAT_BaselinePriority_And_Ignition_Discovery", AuditTests.TestTwincatBaselinePriorityAndIgnitionAuditAsync);
+            await RunAsync("Wave8_Audit_XlsxWorkbook_And_ProjBaselinePriority", Wave8Tests.TestAuditXlsxWorkbookAndProjBaselinePriorityAsync);
+            await RunAsync("Wave8_Convert_DryRun_And_All5Targets_And_Cap", Wave8Tests.TestConvertDryRunAndAll5TargetsAsync);
+            await RunAsync("Wave8_Recipes_List_And_All10_Under2000Bytes", Wave8Tests.TestRecipesListAndAll10Under2000BytesAsync);
+            await RunAsync("Wave8_SingleSourceVersion_MatchesCsproj", Wave8Tests.TestSingleSourceVersionMatchesCsprojAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -185,7 +189,7 @@ namespace Start.Cli.Tests
             var bytes = Encoding.UTF8.GetByteCount(json);
             Assert(bytes <= CliOutputGuard.AntigravityMaxBytes, "help --json <= 9500 B, got " + bytes);
 
-            var verbs = new[] { "detect", "install", "trial", "license", "update", "bench", "doctor", "skills", "proj", "audit", "fat", "profile", "trace", "feedback", "mcp", "version", "help" };
+            var verbs = new[] { "detect", "install", "trial", "license", "update", "bench", "doctor", "skills", "proj", "audit", "convert", "recipe", "fat", "profile", "trace", "feedback", "mcp", "version", "help" };
             foreach (var v in verbs)
             {
                 var sc = HubCommands.Help(new[] { v, "--schema" });
@@ -914,22 +918,23 @@ namespace Start.Cli.Tests
 
         private static async Task TestA1AssemblyVersionAndWorkerDiagnosticsAsync()
         {
-            // 1. Assembly version (0.7.0, not hardcoded 0.1.0)
-            Assert(Catalog.HubVersion == "0.7.0", "HubVersion must match csproj 0.7.0, got " + Catalog.HubVersion);
+            // 1. Assembly version comes single-sourced from Start.Cli.csproj (not hardcoded)
+            var expectedVer = Catalog.HubVersion;
+            Assert(!string.IsNullOrWhiteSpace(expectedVer) && expectedVer != "0.0.0", "HubVersion must resolve from csproj, got " + expectedVer);
             var verOut = HubCommands.Version();
             var verJson = HubCommands.Serialize(verOut.Payload);
-            Assert(verJson.Contains("\"version\":\"0.7.0\""), "codyte version must report 0.7.0");
+            Assert(verJson.Contains("\"version\":\"" + expectedVer + "\""), "codyte version must report " + expectedVer);
 
             var env = CreateSandbox(out var root);
             try
             {
-                // MCP initialize handshake reports 0.7.0
+                // MCP initialize handshake reports HubVersion
                 var initResp = await McpServer.HandleLineAsync(env,
                     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}");
                 using (var doc = JsonDocument.Parse(initResp))
                 {
                     var v = doc.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("version").GetString();
-                    Assert(v == "0.7.0", "MCP serverInfo.version must be 0.7.0, got " + v);
+                    Assert(v == expectedVer, "MCP serverInfo.version must be " + expectedVer + ", got " + v);
                 }
 
                 // 2. Auto-detect single installed TIA Portal major (V19)
@@ -1139,7 +1144,7 @@ namespace Start.Cli.Tests
             var projSha = HubCommands.ComputeSha256Hex(projZip);
             var cadZip = MakeZip(("cad.cmd", "@echo off\r\necho {\"ok\":true}\r\n"), ("cad.lic", "SHOULD-NOT-OVERWRITE"), ("SKILL.md", "# CAD v2\n"));
             var cadSha = HubCommands.ComputeSha256Hex(cadZip);
-            var hubZip = MakeZip(("SKILL.md", "# Codyte v0.7.0\n"));
+            var hubZip = MakeZip(("SKILL.md", "# Codyte v" + Catalog.HubVersion + "\n"));
             var hubSha = HubCommands.ComputeSha256Hex(hubZip);
 
             var handler = new MockHttpHandler(req =>
@@ -1154,7 +1159,7 @@ namespace Start.Cli.Tests
                 if (p == "/autocad-cli/pacote.zip")
                     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(cadZip) };
                 if (p == "/codyte/latest.json")
-                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "0.7.0", sha256 = hubSha }), Encoding.UTF8, "application/json") };
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = Catalog.HubVersion, sha256 = hubSha }), Encoding.UTF8, "application/json") };
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
             });
 
@@ -1205,7 +1210,7 @@ namespace Start.Cli.Tests
                 Assert(dry.ExitCode == 0, "update dry-run exit 0");
                 var dryJson = HubCommands.Serialize(dry.Payload);
                 Assert(dryJson.Contains("\"pathPreserved\":true"), "pathPreserved=true reported");
-                Assert(dryJson.Contains("\"status\":\"up-to-date\""), "codyte 0.7.0 is up-to-date");
+                Assert(dryJson.Contains("\"status\":\"up-to-date\""), "codyte " + Catalog.HubVersion + " is up-to-date");
                 Assert(dryJson.Contains("\"status\":\"update-available\""), "proj & cad report update-available");
                 Assert(!File.Exists(Path.Combine(projDir, "SKILL.md")), "dry-run must not extract");
 

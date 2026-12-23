@@ -512,22 +512,35 @@ namespace Start.Cli.Tests
                     }
                 }), new UTF8Encoding(false));
 
-                // 1. Without tia/codesys, twincat must beat eplan and ignition as default PLC baseline
+                // 1. With eplan present (and no proj), eplan takes baseline priority ahead of twincat and ignition (proj > eplan > PLC > SCADA)
+                var res0 = HubCommands.Audit(env, new[] { "--dir", root, "--strict" });
+                Assert(res0.ExitCode == 0, "eplan baseline audit exit 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(res0.Payload)))
+                {
+                    var sum = doc.RootElement.GetProperty("summary");
+                    Assert(sum.GetProperty("baselineDiscipline").GetString() == "eplan",
+                        "expected eplan baseline ahead of twincat/ignition, got " + sum.GetProperty("baselineDiscipline").GetString());
+                    Assert(sum.GetProperty("disciplinesCompared").GetInt32() == 2, "compared twincat + ignition");
+                    Assert(sum.GetProperty("overallMatchPct").GetDouble() == 100.0, "100% match across twincat + ignition");
+                    var discNames = doc.RootElement.GetProperty("disciplines").EnumerateArray()
+                        .Select(d => d.GetProperty("discipline").GetString()).ToList();
+                    Assert(discNames.Contains("twincat") && discNames.Contains("ignition"), "disciplines contain twincat and ignition");
+                }
+
+                // 2. Without proj/eplan/tia/codesys, twincat must beat ignition as PLC baseline
+                File.Delete(Path.Combine(root, "eplan.io-manifest.json"));
                 var res1 = HubCommands.Audit(env, new[] { "--dir", root, "--strict" });
                 Assert(res1.ExitCode == 0, "twincat baseline audit exit 0");
                 using (var doc = JsonDocument.Parse(HubCommands.Serialize(res1.Payload)))
                 {
                     var sum = doc.RootElement.GetProperty("summary");
                     Assert(sum.GetProperty("baselineDiscipline").GetString() == "twincat",
-                        "expected twincat baseline ahead of eplan/ignition, got " + sum.GetProperty("baselineDiscipline").GetString());
-                    Assert(sum.GetProperty("disciplinesCompared").GetInt32() == 2, "compared eplan + ignition");
-                    Assert(sum.GetProperty("overallMatchPct").GetDouble() == 100.0, "100% match across eplan + ignition");
-                    var discNames = doc.RootElement.GetProperty("disciplines").EnumerateArray()
-                        .Select(d => d.GetProperty("discipline").GetString()).ToList();
-                    Assert(discNames.Contains("eplan") && discNames.Contains("ignition"), "disciplines contain eplan and ignition");
+                        "expected twincat baseline ahead of ignition, got " + sum.GetProperty("baselineDiscipline").GetString());
+                    Assert(sum.GetProperty("disciplinesCompared").GetInt32() == 1, "compared ignition");
+                    Assert(sum.GetProperty("overallMatchPct").GetDouble() == 100.0, "100% match across ignition");
                 }
 
-                // 2. Adding codesys must outrank twincat (tia > codesys > twincat > eplan)
+                // 3. Adding codesys must outrank twincat (proj > eplan > tia > codesys > twincat > elipse > ignition > cad)
                 File.WriteAllText(Path.Combine(root, "codesys.io-manifest.json"), JsonSerializer.Serialize(new
                 {
                     schema = "io-manifest/v1",
@@ -545,7 +558,7 @@ namespace Start.Cli.Tests
                 {
                     var sum = doc.RootElement.GetProperty("summary");
                     Assert(sum.GetProperty("baselineDiscipline").GetString() == "codesys", "codesys outranks twincat");
-                    Assert(sum.GetProperty("disciplinesCompared").GetInt32() == 3, "compared twincat + eplan + ignition");
+                    Assert(sum.GetProperty("disciplinesCompared").GetInt32() == 2, "compared twincat + ignition");
                 }
             }
             finally { SafeDelete(root); }

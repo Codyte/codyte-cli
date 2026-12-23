@@ -17,6 +17,8 @@ Every mutating verb defaults to **dry-run** (`--apply` required to write/install
 - `codyte trial <cli> --email <addr>` — Turnstile-protected 14-day trial (RFC 8252 loopback or `START-XXXX-XXXX` pickup fallback).
 - `codyte license <cli> (--file <path> | --pickup <code>) --apply` — Activate `.lic` locally or via one-time pickup code.
 - `codyte proj <args...>` — Forward PDF/Excel/DOCX/DWG/.zip indexing & `io-audit` commands to `Proj-CLI`.
-- `codyte audit [--baseline <file>] [--compare <f1,f2>] [--dir <folder>] [--html <report.html>] [--out <audit.json>] [--strict] [--dry-run]` — Cross-discipline `io-manifest/v1` auditor across TIA/CODESYS/TwinCAT/EPLAN/Elipse/Ignition/CAD/Revit/Proj with zero-CDN offline FAT HTML report (bare `codyte audit` lists installed disciplines).
+- `codyte audit [--baseline <file>] [--compare <f1,f2>] [--dir <folder>] [--html <report.html>] [--xlsx <report.xlsx>] [--out <audit.json>] [--strict] [--dry-run]` — Cross-discipline `io-manifest/v1` auditor (`proj -> eplan -> PLC -> SCADA` baseline priority) with offline FAT HTML & 4-tab `.xlsx` workbook (`Resumo FAT`, `Divergências`, `Matriz IO`, `Checklist Loop Test`).
+- `codyte convert --from <io-manifest.json> --to <twincat|ignition|codesys|tia|elipse> --out <dir> [--apply]` — Safe dry-run scaffolding converter to TwinCAT `.TcGVL`, Ignition `tags.json`, CODESYS TC6 XML, TIA CSV, or Elipse CSV.
+- `codyte recipe [list|<id>] [--json]` — Load curated engineer + AI agent workflows (`<= 2 KB` per recipe).
 - `codyte doctor [cli|--all]` — Single-call health diagnostic.
 - `codyte help --json` / `codyte help <verb> --schema` — Machine-readable verb catalog & schemas (`< 2 KB`).

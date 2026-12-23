@@ -1,25 +1,31 @@
-# __navi__ · `src/Start.Cli/Commands/` — 14 files → code symbols / text NAV ranges
+# __navi__ · `src/Start.Cli/Commands/` — 17 files → code symbols / text NAV ranges
 <!-- navindex · 2026-12-22 · DO NOT EDIT BY HAND; regen via navindex skill · https://github.com/Codyte/navindex -->
 ↑ repo tree: [`../../../__navi__.md`](../../../__navi__.md)
 
-- **AuditCommand.cs** (223 ln)
-  <sub>L11:class AuditCommand  L21:.Audit  L187:.BuildLegacyOrchestrationResponse</sub>
-- **AuditEngine.cs** (1107 ln) — 44K
-  <sub>L12:class AuditSignal  L14:.Tag  L15:.NormalizedTag  L16:.StrippedTag  L17:.Address  L18:.NormalizedAddress  L19:.Direction  L20:.NormalizedDirection  L21:.DataType  L22:.NormalizedDataType  L23:.Description  L24:.DeviceId  L25:.Panel  L26:.Sheet  L27:.Terminal  L28:.ScadaPath  L30:.FormatSummary  L40:class LoadedManifest  L42:.FilePath  L43:.FileName  L44:.Discipline  L45:.Project  L46:.Schema  L47:.CliVersion …+77</sub>
+- **AuditCommand.cs** (241 ln)
+  <sub>L11:class AuditCommand  L21:.Audit  L203:.BuildLegacyOrchestrationResponse</sub>
+- **AuditEngine.cs** (1113 ln) — 45K
+  <sub>L12:class AuditSignal  L14:.Tag  L15:.NormalizedTag  L16:.StrippedTag  L17:.Address  L18:.NormalizedAddress  L19:.Direction  L20:.NormalizedDirection  L21:.DataType  L22:.NormalizedDataType  L23:.Description  L24:.DeviceId  L25:.Panel  L26:.Sheet  L27:.Terminal  L28:.ScadaPath  L30:.FormatSummary  L40:class LoadedManifest  L42:.FilePath  L43:.FileName  L44:.Discipline  L45:.Project  L46:.Schema  L47:.CliVersion …+78</sub>
 - **AuditHtmlReport.cs** (245 ln)
   <sub>L14:class AuditHtmlReport  L16:.Render  L231:.AppendKpi  L240:.Esc</sub>
+- **AuditXlsxReport.cs** (822 ln) — 40K
+  <sub>L21:class AuditXlsxReport  L51:class CellSpec  L64:class RowSpec  L70:.WriteFile  L78:.BuildBytes  L109:.BuildSummarySheet  L193:.AddKvRow  L207:.BuildFindingsSheet  L258:.BuildMatrixSheet  L379:.BuildLoopTestSheet  L419:.BuildWorksheetXml  L526:.BuildContentTypesXml  L544:.BuildRootRelsXml  L554:.BuildWorkbookXml  L572:.BuildWorkbookRelsXml  L590:.BuildStylesXml  L646:.MakeFont  L656:.MakeSolidFill  L665:.MakeBorderSide  L672:.MakeXf  L694:.AddXmlEntry  L712:.ColumnLetter  L725:.SanitizeXmlText  L747:.DeduplicateSignals …+16</sub>
 - **BenchCommand.cs** (643 ln)
   <sub>L43:class BenchCommand  L48:.BenchAsync  L403:.BuildTelemetrySummary  L450:.NormalizeBenchTransport  L455:case "direct-exe"  L456:case "direct"  L457:case "exe"  L459:case "shim-ps1"  L460:case "ps1"  L462:case "shim"  L464:case "daemon"  L471:.ResolveTransportKind  L482:class BenchParityDigest  L503:.InspectBenchOutputParity  L541:.ExtractBenchTargetIdentity  L572:.WriteCanonicalJsonForParity  L610:.static  L622:.SplitCommandArgs</sub>
-- **DetectCommand.cs** (151 ln)
-  <sub>L21:class DetectCommand  L26:.Detect  L96:.DetectSuiteInstalled  L134:.FindInstalledCommand</sub>
+- **ConvertCommand.cs** (710 ln) — 31K
+  <sub>L21:class ConvertCommand  L41:class PreparedSignal  L51:class GeneratedArtifact  L61:.Convert  L147:.PrepareSignals  L194:.GenerateTargetArtifact  L209:case "twincat"  L214:case "ignition"  L219:case "codesys"  L224:case "tia"  L229:case "elipse"  L252:.GenerateTwinCatGvl  L293:.ResolveTwinCatAtClause  L309:.GenerateIgnitionTagsJson  L363:.GenerateCodesysPlcOpenXml  L413:.BuildTc6TypeElement  L432:.GenerateTiaCsv  L453:.GenerateElipseCsv  L473:.MapTypeForTarget  L477:case "ignition"  L490:case "tia"  L503:case "elipse"  L521:.SanitizeIdentifier  L534:.InferDirectionFromAddress …+13</sub>
+- **DetectCommand.cs** (171 ln)
+  <sub>L21:class DetectCommand  L26:.Detect  L96:.DetectSuiteInstalled  L154:.FindInstalledCommand</sub>
 - **DoctorCommand.cs** (309 ln)
   <sub>L21:class DoctorCommand  L26:.Doctor  L85:.FeedbackAsync  L216:.RedactFeedbackText  L286:.ReplaceCaseInsensitiveCount</sub>
-- **HelpCommand.cs** (104 ln)
+- **HelpCommand.cs** (106 ln)
   <sub>L21:class HelpCommand  L26:.Version  L43:.Help</sub>
 - **InstallCommand.cs** (274 ln)
   <sub>L21:class InstallCommand  L26:.InstallAsync  L180:.EnsureShim  L221:.IsExternalManagedShim  L244:.ExtractZipSafe</sub>
 - **ProfileCommand.cs** (295 ln)
   <sub>L21:class ProfileCommand  L26:.Proj  L77:.Audit  L79:.Fat  L101:.Profile</sub>
+- **RecipeCommand.cs** (232 ln)
+  <sub>L11:class RecipeCommand  L16:class RecipeSpec  L181:.Recipe</sub>
 - **SkillsCommand.cs** (602 ln)
   <sub>L36:class SkillsCommand  L41:.SkillsAsync  L226:.IsUnderTempDir  L245:.ShouldBlockTempSync  L254:.GetAgentRuleMarker  L260:.GetAgentRuleContent  L304:.SyncProductToAgentHosts  L497:.IsDanglingReparsePoint  L529:.TryCreateDirectoryJunction  L560:.CopyDirectoryNonDestructive  L577:.ExtractGitHubArchiveTo</sub>
 - **TraceCommand.cs** (447 ln)
