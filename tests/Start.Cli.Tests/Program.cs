@@ -116,6 +116,7 @@ namespace Start.Cli.Tests
             await RunAsync("Install_EnsureShim_ResolvesCommercialZipLayout_And_DoctorReportsInstalled", TestEnsureShimCommercialZipLayoutAsync);
             await RunAsync("Menu_TreeStructure_NonTtyJsonGuard_And_UninstallSafety", TestMenuTreeNonTtyAndUninstallAsync);
             await RunAsync("Install_EnsureUserPath_Idempotent_And_Sandboxed", TestEnsureUserPathIdempotentAndSandboxedAsync);
+            await RunAsync("DoctorFix_RepairsMissingAndBrokenShims_DryRun_And_CleanIdempotency", TestDoctorFixRepairsAndIdempotencyAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -3274,10 +3275,11 @@ namespace Start.Cli.Tests
             {
                 // 1. Root tree structure
                 var rootMenu = MenuCommand.BuildRootMenu();
-                Assert(rootMenu.Count == 7, "root menu has 7 options");
+                Assert(rootMenu.Count == 8, "root menu has 8 options");
                 Assert(rootMenu[0].Id == "detect" && rootMenu[1].Id == "install" && rootMenu[2].Id == "update" &&
                        rootMenu[3].Id == "uninstall" && rootMenu[4].Id == "skills" && rootMenu[5].Id == "doctor" &&
-                       rootMenu[6].Id == "exit", "root menu option ids match expected tree");
+                       rootMenu[6].Id == "doctor-fix" && rootMenu[7].Id == "exit", "root menu option ids match expected tree");
+                Assert(rootMenu[6].Label.Contains("doctor --fix"), "doctor-fix root menu label references doctor --fix");
 
                 var skillsMenu = MenuCommand.BuildSkillsMenu();
                 Assert(skillsMenu.Count == 4, "skills submenu has 3 actions + back");
@@ -3416,6 +3418,109 @@ namespace Start.Cli.Tests
                 Assert(HubCommands.Serialize(res.Payload).Contains("\"userPathUpdated\":true"), "payload reports userPathUpdated: true");
             }
             finally { Cleanup(root); }
+        }
+
+        private static Task TestDoctorFixRepairsAndIdempotencyAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                // PATH intentionally omits LocalBinDir
+                var pathCalls = 0;
+                var currentPath = @"C:\Windows\System32";
+                env.GetEnv = k => k == "PATH" ? currentPath : null;
+                env.EnsureUserPath = dir =>
+                {
+                    pathCalls++;
+                    currentPath = currentPath + ";" + dir;
+                    return true;
+                };
+
+                // 1. Installed proj-cli with MISSING shim
+                var projDir = Path.Combine(env.InstallRoot, "proj-cli");
+                Directory.CreateDirectory(projDir);
+                File.WriteAllText(Path.Combine(projDir, "proj.py"), "print('{\"ok\":true}')\n");
+
+                // 2. Installed autocad-cli with BROKEN shim pointing to non-existent exe
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                Directory.CreateDirectory(Path.Combine(cadDir, "scripts"));
+                var cadExe = Path.Combine(cadDir, "scripts", "cad.exe");
+                File.WriteAllText(cadExe, "MOCK-CAD-EXE");
+                Directory.CreateDirectory(env.LocalBinDir);
+                var brokenCadShim = Path.Combine(env.LocalBinDir, "cad.cmd");
+                var brokenContent = "@echo off\r\n\"C:\\nonexistent\\deleted\\cad.exe\" %*\r\n";
+                File.WriteAllText(brokenCadShim, brokenContent, Encoding.ASCII);
+
+                // A) Dry-run: reports planned repairs without mutating disk or PATH
+                var dryRes = HubCommands.Doctor(env, new[] { "--fix", "--dry-run" });
+                Assert(dryRes.ExitCode == 0, "doctor --fix --dry-run exit 0");
+                var dryJson = HubCommands.Serialize(dryRes.Payload);
+                var dryBytes = Encoding.UTF8.GetByteCount(dryJson);
+                Assert(dryBytes <= CliOutputGuard.AntigravityMaxBytes, "doctor --fix --dry-run <= 9.5 KB, got " + dryBytes);
+                Assert(pathCalls == 0, "dry-run must not call EnsureUserPath");
+                Assert(!File.Exists(Path.Combine(env.LocalBinDir, "proj.cmd")), "dry-run must not create proj.cmd");
+                Assert(File.ReadAllText(brokenCadShim, Encoding.ASCII) == brokenContent, "dry-run must not overwrite broken cad.cmd");
+
+                using (var dryDoc = JsonDocument.Parse(dryJson))
+                {
+                    var r = dryDoc.RootElement;
+                    Assert(r.GetProperty("fix").GetBoolean(), "dry-run reports fix=true");
+                    Assert(r.GetProperty("dryRun").GetBoolean(), "dry-run reports dryRun=true");
+                    Assert(!r.GetProperty("pathFixed").GetBoolean(), "dry-run reports pathFixed=false");
+                    var fixedArr = r.GetProperty("fixed");
+                    Assert(fixedArr.GetArrayLength() == 3, "dry-run plans 3 repairs (path + proj shim + cad shim), got " + fixedArr.GetArrayLength());
+                    Assert(dryJson.Contains("\"status\":\"planned\""), "dry-run entries have status=planned");
+                    Assert(dryJson.Contains("codyte doctor --fix"), "dry-run next includes codyte doctor --fix");
+                    Assert(dryJson.Contains("codyte skills sync --apply"), "dry-run next includes codyte skills sync --apply");
+                }
+
+                // B) Live --fix: repairs User PATH, creates missing proj.cmd, regenerates broken cad.cmd
+                var fixRes = HubCommands.Doctor(env, new[] { "--fix" });
+                Assert(fixRes.ExitCode == 0, "doctor --fix exit 0");
+                var fixJson = HubCommands.Serialize(fixRes.Payload);
+                var fixBytes = Encoding.UTF8.GetByteCount(fixJson);
+                Assert(fixBytes <= CliOutputGuard.AntigravityMaxBytes, "doctor --fix <= 9.5 KB, got " + fixBytes);
+                Assert(pathCalls == 1, "doctor --fix calls EnsureUserPath once");
+
+                var projShim = Path.Combine(env.LocalBinDir, "proj.cmd");
+                Assert(File.Exists(projShim), "doctor --fix regenerates missing proj.cmd");
+                Assert(File.ReadAllText(projShim, Encoding.ASCII).Contains("proj.py"), "proj.cmd points to proj.py");
+                Assert(File.ReadAllText(brokenCadShim, Encoding.ASCII).Contains(cadExe), "doctor --fix repairs broken cad.cmd to point to scripts/cad.exe");
+
+                using (var fixDoc = JsonDocument.Parse(fixJson))
+                {
+                    var r = fixDoc.RootElement;
+                    Assert(r.GetProperty("fix").GetBoolean(), "fix=true");
+                    Assert(!r.GetProperty("dryRun").GetBoolean(), "dryRun=false");
+                    Assert(r.GetProperty("pathFixed").GetBoolean(), "pathFixed=true");
+                    Assert(r.GetProperty("restartTerminalRequired").GetBoolean(), "restartTerminalRequired=true");
+                    Assert(r.GetProperty("localBinOnPath").GetBoolean(), "localBinOnPath=true after fix");
+                    Assert(r.GetProperty("fixed").GetArrayLength() == 3, "fixed has 3 repaired items");
+                    Assert(r.GetProperty("issues").GetArrayLength() >= 2, "issues reports remaining license/skills items");
+                    Assert(fixJson.Contains("codyte trial cad"), "next includes codyte trial cad for unlicensed cad");
+                    Assert(fixJson.Contains("codyte skills sync --apply"), "next includes codyte skills sync --apply");
+                }
+
+                // C) Clean idempotent run: 0 repairs, 0 unnecessary writes
+                var projShimBefore = File.GetLastWriteTimeUtc(projShim);
+                var cadShimBefore = File.GetLastWriteTimeUtc(brokenCadShim);
+                var cleanRes = HubCommands.Doctor(env, new[] { "--fix" });
+                Assert(cleanRes.ExitCode == 0, "second doctor --fix exit 0");
+                var cleanJson = HubCommands.Serialize(cleanRes.Payload);
+                Assert(Encoding.UTF8.GetByteCount(cleanJson) <= CliOutputGuard.AntigravityMaxBytes, "clean doctor --fix <= 9.5 KB");
+                Assert(pathCalls == 1, "clean doctor --fix does not call EnsureUserPath again");
+                Assert(File.GetLastWriteTimeUtc(projShim) == projShimBefore, "clean run does not rewrite proj.cmd");
+                Assert(File.GetLastWriteTimeUtc(brokenCadShim) == cadShimBefore, "clean run does not rewrite cad.cmd");
+
+                using (var cleanDoc = JsonDocument.Parse(cleanJson))
+                {
+                    var r = cleanDoc.RootElement;
+                    Assert(!r.GetProperty("pathFixed").GetBoolean(), "clean run pathFixed=false");
+                    Assert(r.GetProperty("fixed").GetArrayLength() == 0, "clean run has 0 fixes");
+                }
+            }
+            finally { Cleanup(root); }
+            return Task.CompletedTask;
         }
     }
 }

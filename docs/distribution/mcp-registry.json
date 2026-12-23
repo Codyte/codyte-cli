@@ -1,0 +1,117 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "io.github.codyte/codyte-cli",
+  "displayName": "Codyte CLI Hub — Industrial Engineering MCP Gateway",
+  "version": "0.8.1",
+  "description": "Free MIT stdio MCP gateway and CLI hub for 9 commercial industrial engineering CLIs (Siemens TIA Portal, AutoCAD, SOLIDWORKS, Revit, CODESYS, Elipse E3, EPLAN P8, Ignition, Beckhoff TwinCAT 3) plus free Proj-CLI engineering document indexing.",
+  "license": "MIT",
+  "homepage": "https://startautomation.com.br/codyte/",
+  "repository": {
+    "url": "https://github.com/Codyte/codyte-cli",
+    "source": "github"
+  },
+  "vendor": {
+    "name": "START Automacao",
+    "url": "https://startautomation.com.br"
+  },
+  "transport": {
+    "type": "stdio",
+    "command": "codyte",
+    "args": [
+      "mcp"
+    ]
+  },
+  "install": {
+    "windows": {
+      "powershell": "irm https://startautomation.com.br/codyte/install.ps1 | iex",
+      "winget": "winget install StartAutomacao.Codyte",
+      "directZip": "https://startautomation.com.br/codyte/pacote.zip"
+    }
+  },
+  "tools": [
+    {
+      "name": "cli_detect",
+      "description": "Detect installed engineering suites, START CLIs, license status, and AI agent hosts."
+    },
+    {
+      "name": "cli_run",
+      "description": "Execute a verb on any installed START engineering CLI with automatic warm daemon routing and host-aware output budgeting."
+    },
+    {
+      "name": "cli_batch",
+      "description": "Run multiple CLI commands in parallel across one or more engineering CLIs in a single MCP round-trip with proportional token budgeting."
+    },
+    {
+      "name": "cli_daemon",
+      "description": "Manage warm named-pipe daemons (start, stop, status) for sub-50ms engineering CLI execution."
+    }
+  ],
+  "supportedClis": [
+    {
+      "id": "tia",
+      "name": "Tia-Portal-CLI",
+      "domain": "Siemens TIA Portal (S7-1500/S7-1200, WinCC)",
+      "tier": "commercial"
+    },
+    {
+      "id": "solid",
+      "name": "SolidWorks-CLI",
+      "domain": "SOLIDWORKS 3D CAD (.sldprt/.sldasm/.slddrw)",
+      "tier": "commercial"
+    },
+    {
+      "id": "cad",
+      "name": "AutoCAD-CLI",
+      "domain": "Autodesk AutoCAD (.dwg/.dxf)",
+      "tier": "commercial"
+    },
+    {
+      "id": "revit",
+      "name": "Revit-CLI",
+      "domain": "Autodesk Revit BIM (.rvt/.rfa/.ifc)",
+      "tier": "commercial"
+    },
+    {
+      "id": "codesys",
+      "name": "CODESYS-CLI",
+      "domain": "CODESYS V3.5 & OEM IDEs (PLCopen XML/ST, SoftPLC)",
+      "tier": "commercial"
+    },
+    {
+      "id": "elipse",
+      "name": "Elipse-CLI",
+      "domain": "Elipse E3 SCADA (.dom/.prj/.lib)",
+      "tier": "commercial"
+    },
+    {
+      "id": "eplan",
+      "name": "Eplan-CLI",
+      "domain": "EPLAN Electric P8 / Pro Panel (.elk/.edb/.zw1/.edz)",
+      "tier": "commercial"
+    },
+    {
+      "id": "ignition",
+      "name": "Ignition-CLI",
+      "domain": "Inductive Automation Ignition 8.1/8.3 (.gwbk/Gateway REST)",
+      "tier": "commercial"
+    },
+    {
+      "id": "twincat",
+      "name": "TwinCAT-CLI",
+      "domain": "Beckhoff TwinCAT 3 (.tsproj/.TcPOU/EtherCAT/ADS)",
+      "tier": "commercial"
+    },
+    {
+      "id": "proj",
+      "name": "Proj-CLI",
+      "domain": "Local SQLite+FTS5 engineering document & BOM indexer (PDF/Excel/DOCX/DWG/.zip)",
+      "tier": "free-mit"
+    }
+  ],
+  "categories": [
+    "developer-tools",
+    "industrial-automation",
+    "cad-bim",
+    "plc-scada"
+  ]
+}

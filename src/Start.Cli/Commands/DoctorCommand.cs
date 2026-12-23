@@ -25,6 +25,8 @@ namespace Start.Cli.Commands
         // ------------------------------------------------------------------
         public static CommandOutput Doctor(HubEnvironment env, string[] args)
         {
+            var fixMode = HubCommands.HasFlag(args, "--fix");
+            var dryRun = HubCommands.HasFlag(args, "--dry-run");
             var filter = HubCommands.FirstPositional(args);
             var targets = string.IsNullOrWhiteSpace(filter) || filter == "--all"
                 ? Catalog.Products
@@ -37,6 +39,116 @@ namespace Start.Cli.Commands
             var binOnPath = pathVar.Split(Path.PathSeparator)
                 .Any(seg => string.Equals(seg.Trim().TrimEnd('\\'), env.LocalBinDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
 
+            var fixedList = new List<object>();
+            var issues = new List<object>();
+            var next = new List<string>();
+            var pathFixed = false;
+
+            if (fixMode)
+            {
+                // 1. User PATH repair
+                if (!binOnPath)
+                {
+                    if (dryRun)
+                    {
+                        fixedList.Add(new
+                        {
+                            kind = "path",
+                            target = env.LocalBinDir,
+                            status = "planned",
+                            action = "add-user-path"
+                        });
+                    }
+                    else
+                    {
+                        pathFixed = InstallCommand.EnsureLocalBinOnUserPath(env);
+                        if (pathFixed)
+                        {
+                            binOnPath = true;
+                            fixedList.Add(new
+                            {
+                                kind = "path",
+                                target = env.LocalBinDir,
+                                status = "fixed",
+                                action = "add-user-path",
+                                restartTerminalRequired = true
+                            });
+                        }
+                        else
+                        {
+                            issues.Add(new
+                            {
+                                kind = "path",
+                                target = env.LocalBinDir,
+                                detail = "localBin is not on current PATH (open a new terminal or add it to User PATH)"
+                            });
+                        }
+                    }
+                }
+
+                // 2. Missing or broken shim repair for installed CLIs
+                foreach (var p in targets)
+                {
+                    var dir = env.ResolveProductInstallDir(p);
+                    if (!Directory.Exists(dir))
+                    {
+                        var stdDir = Path.Combine(env.InstallRoot, p.InstallFolder);
+                        if (Directory.Exists(stdDir))
+                            dir = stdDir;
+                    }
+
+                    if (!Directory.Exists(dir) || !InstallCommand.HasRunnableTarget(p, dir))
+                        continue;
+
+                    var existingBinExe = Path.Combine(env.LocalBinDir, p.Command + ".exe");
+                    if (File.Exists(existingBinExe))
+                        continue;
+
+                    var shimCmd = Path.Combine(env.LocalBinDir, p.Command + ".cmd");
+                    var missing = !File.Exists(shimCmd);
+                    var broken = !missing && InstallCommand.IsShimBroken(shimCmd);
+                    if (!missing && !broken)
+                        continue;
+
+                    var reason = missing ? "missing-shim" : "broken-shim";
+                    if (dryRun)
+                    {
+                        fixedList.Add(new
+                        {
+                            kind = "shim",
+                            id = p.Id,
+                            target = shimCmd,
+                            status = "planned",
+                            reason
+                        });
+                    }
+                    else
+                    {
+                        var created = InstallCommand.EnsureShim(env, p, dir);
+                        if (!string.IsNullOrEmpty(created))
+                        {
+                            fixedList.Add(new
+                            {
+                                kind = "shim",
+                                id = p.Id,
+                                target = created,
+                                status = "fixed",
+                                reason
+                            });
+                        }
+                        else
+                        {
+                            issues.Add(new
+                            {
+                                kind = "shim",
+                                id = p.Id,
+                                detail = "Failed to regenerate shim for " + p.Id
+                            });
+                        }
+                    }
+                }
+            }
+
             var hosts = env.DetectAgentSkillRoots();
             var checks = targets.Select(p =>
             {
@@ -44,6 +156,22 @@ namespace Start.Cli.Commands
                 var cmd = HubCommands.FindInstalledCommand(env, p, dir);
                 var installed = Directory.Exists(dir) && !string.IsNullOrEmpty(cmd);
                 var lic = LicenseProbe.Inspect(env, p, dir, cmd);
+                var status = lic.ToDoctorStatus(installed);
+
+                if (fixMode && installed && p.Commercial && (lic.State == "missing" || lic.State == "expired"))
+                {
+                    issues.Add(new
+                    {
+                        kind = "license",
+                        id = p.Id,
+                        state = lic.State,
+                        detail = lic.Reason ?? ("License " + lic.State)
+                    });
+                    next.Add(lic.State == "missing"
+                        ? "codyte trial " + p.Id
+                        : "codyte license " + p.Id + " --file <path> --apply");
+                }
+
                 return new
                 {
                     id = p.Id,
@@ -54,13 +182,73 @@ namespace Start.Cli.Commands
                     licenseSource = p.Commercial ? lic.Source : null,
                     licenseExpiresAt = p.Commercial ? lic.ExpiresAt : null,
                     licenseReason = p.Commercial ? lic.Reason : null,
-                    status = lic.ToDoctorStatus(installed)
+                    status
                 };
             }).ToArray();
 
             var skillsPresent = Catalog.CompanionSkills.ToDictionary(
                 s => s.Id,
                 s => hosts.Values.Any(r => File.Exists(Path.Combine(r, s.Id, "SKILL.md"))));
+
+            if (!fixMode)
+            {
+                return new CommandOutput
+                {
+                    ExitCode = 0,
+                    Payload = new
+                    {
+                        ok = true,
+                        verb = "doctor",
+                        hubVersion = Catalog.HubVersion,
+                        localBin = env.LocalBinDir,
+                        localBinOnPath = binOnPath,
+                        clis = checks,
+                        companionSkills = skillsPresent,
+                        agentHosts = hosts.Keys.OrderBy(x => x).ToArray()
+                    }
+                };
+            }
+
+            // 3. Companion skills & codyte skill diagnostics
+            var agentTargets = env.DetectAgentHostTargets(includeAgentsShared: false);
+            var missingCodyteHosts = new List<string>();
+            foreach (var h in agentTargets)
+            {
+                if (string.IsNullOrWhiteSpace(h.SkillsDir)) continue;
+                var hasCodyte = File.Exists(Path.Combine(h.SkillsDir, "codyte-cli", "SKILL.md")) ||
+                                File.Exists(Path.Combine(h.SkillsDir, "codyte", "SKILL.md"));
+                if (!hasCodyte)
+                    missingCodyteHosts.Add(h.Host);
+            }
+
+            if (missingCodyteHosts.Count > 0)
+            {
+                issues.Add(new
+                {
+                    kind = "skills",
+                    target = "codyte",
+                    hosts = missingCodyteHosts.OrderBy(x => x).ToArray(),
+                    detail = "Missing codyte skill in host(s): " + string.Join(", ", missingCodyteHosts.OrderBy(x => x))
+                });
+                next.Add("codyte skills sync --apply");
+            }
+
+            var missingCompanion = Catalog.CompanionSkills.Where(s => !skillsPresent[s.Id]).Select(s => s.Id).ToArray();
+            if (missingCompanion.Length > 0)
+            {
+                issues.Add(new
+                {
+                    kind = "companion-skills",
+                    missing = missingCompanion,
+                    detail = "Missing companion skill(s): " + string.Join(", ", missingCompanion)
+                });
+                next.Add("codyte skills install --apply");
+            }
+
+            if (dryRun && fixedList.Count > 0)
+            {
+                next.Insert(0, "codyte doctor --fix");
+            }
 
             return new CommandOutput
             {
@@ -69,12 +257,19 @@ namespace Start.Cli.Commands
                 {
                     ok = true,
                     verb = "doctor",
+                    fix = true,
+                    dryRun,
                     hubVersion = Catalog.HubVersion,
                     localBin = env.LocalBinDir,
                     localBinOnPath = binOnPath,
+                    pathFixed,
+                    restartTerminalRequired = pathFixed,
+                    @fixed = fixedList,
+                    issues,
                     clis = checks,
                     companionSkills = skillsPresent,
-                    agentHosts = hosts.Keys.OrderBy(x => x).ToArray()
+                    agentHosts = hosts.Keys.OrderBy(x => x).ToArray(),
+                    next = next.Distinct(StringComparer.Ordinal).ToArray()
                 }
             };
         }

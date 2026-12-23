@@ -31,8 +31,9 @@ namespace Start.Cli.Commands
                 new MenuOption { Id = "update",    Label = "Atualizar todos os CLIs", Detail = "codyte update --all --apply" },
                 new MenuOption { Id = "uninstall", Label = "Desinstalar CLI", Detail = "submenu (CLIs instalados)" },
                 new MenuOption { Id = "skills",    Label = "Skills de IA (onecall / navindex / handoff)", Detail = "submenu (instalar / sincronizar / status)" },
-                new MenuOption { Id = "doctor",    Label = "Diagnóstico & Licenças", Detail = "codyte doctor" },
-                new MenuOption { Id = "exit",      Label = "Sair", Detail = "Esc" }
+                new MenuOption { Id = "doctor",     Label = "Diagnóstico & Licenças", Detail = "codyte doctor" },
+                new MenuOption { Id = "doctor-fix", Label = "Reparar ambiente (doctor --fix: PATH + shims)", Detail = "codyte doctor --fix" },
+                new MenuOption { Id = "exit",       Label = "Sair", Detail = "Esc" }
             };
         }
 
@@ -168,6 +169,14 @@ namespace Start.Cli.Commands
                         PrintActionHeader("Diagnóstico & Licenças");
                         var docRes = HubCommands.Doctor(env, Array.Empty<string>());
                         RenderDoctorSummary(docRes);
+                        WaitAnyKey();
+                        break;
+
+                    case "doctor-fix":
+                        PrintActionHeader("Reparar ambiente (doctor --fix)");
+                        Console.WriteLine("Executando: codyte doctor --fix ...");
+                        var fixRes = HubCommands.Doctor(env, new[] { "--fix" });
+                        RenderDoctorFixSummary(fixRes);
                         WaitAnyKey();
                         break;
                 }
@@ -485,9 +494,11 @@ namespace Start.Cli.Commands
                         {
                             var id = c.GetProperty("id").GetString();
                             var inst = c.GetProperty("installed").GetBoolean();
-                            var licState = c.TryGetProperty("licenseStatus", out var ls) && ls.ValueKind == JsonValueKind.String
+                            var licState = c.TryGetProperty("licenseState", out var ls) && ls.ValueKind == JsonValueKind.String
                                 ? ls.GetString()
-                                : (inst ? "n/a" : "-");
+                                : (c.TryGetProperty("licenseStatus", out var lsOld) && lsOld.ValueKind == JsonValueKind.String
+                                    ? lsOld.GetString()
+                                    : (inst ? "n/a" : "-"));
                             Console.WriteLine(string.Format("  {0,-10} instalado={1,-5} licença={2}", id, inst ? "sim" : "não", licState));
                         }
                     }
@@ -496,6 +507,70 @@ namespace Start.Cli.Commands
             catch
             {
                 RenderGenericSummary("doctor", output);
+            }
+        }
+
+        private static void RenderDoctorFixSummary(CommandOutput output)
+        {
+            try
+            {
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(output.Payload)))
+                {
+                    var root = doc.RootElement;
+                    var pathOk = root.TryGetProperty("localBinOnPath", out var pEl) && pEl.ValueKind == JsonValueKind.True;
+                    var pathFixed = root.TryGetProperty("pathFixed", out var pfEl) && pfEl.ValueKind == JsonValueKind.True;
+                    var restartReq = root.TryGetProperty("restartTerminalRequired", out var rtEl) && rtEl.ValueKind == JsonValueKind.True;
+
+                    Console.WriteLine("Hub: v" + Catalog.HubVersion + " | PATH: " + (pathOk ? "OK" : "PENDENTE") + (pathFixed ? " (reparado)" : ""));
+                    if (restartReq)
+                        Console.WriteLine("  [AVISO] Abra um novo terminal para carregar o User PATH atualizado.");
+
+                    Console.WriteLine();
+                    if (root.TryGetProperty("fixed", out var fixedArr) && fixedArr.GetArrayLength() > 0)
+                    {
+                        Console.WriteLine("Reparos aplicados (" + fixedArr.GetArrayLength() + "):");
+                        foreach (var item in fixedArr.EnumerateArray())
+                        {
+                            var kind = item.TryGetProperty("kind", out var kEl) ? kEl.GetString() : "?";
+                            var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                            var target = item.TryGetProperty("target", out var tEl) ? tEl.GetString() : "";
+                            var status = item.TryGetProperty("status", out var sEl) ? sEl.GetString() : "fixed";
+                            Console.WriteLine(string.Format("  [{0}] {1}{2} -> {3}",
+                                status,
+                                kind,
+                                string.IsNullOrEmpty(id) ? "" : " (" + id + ")",
+                                target));
+                        }
+                    }
+                    else
+                    {
+                        Console.WriteLine("Nenhum reparo de PATH/shim necessário — ambiente limpo.");
+                    }
+
+                    if (root.TryGetProperty("issues", out var issuesArr) && issuesArr.GetArrayLength() > 0)
+                    {
+                        Console.WriteLine();
+                        Console.WriteLine("Pendências (" + issuesArr.GetArrayLength() + "):");
+                        foreach (var iss in issuesArr.EnumerateArray())
+                        {
+                            var kind = iss.TryGetProperty("kind", out var kEl) ? kEl.GetString() : "?";
+                            var detail = iss.TryGetProperty("detail", out var dEl) ? dEl.GetString() : "";
+                            Console.WriteLine(string.Format("  - [{0}] {1}", kind, detail));
+                        }
+                    }
+
+                    if (root.TryGetProperty("next", out var nextArr) && nextArr.GetArrayLength() > 0)
+                    {
+                        Console.WriteLine();
+                        Console.WriteLine("Próximos passos:");
+                        foreach (var n in nextArr.EnumerateArray())
+                            Console.WriteLine("  > " + n.GetString());
+                    }
+                }
+            }
+            catch
+            {
+                RenderGenericSummary("doctor --fix", output);
             }
         }
 

@@ -1,6 +1,6 @@
-# __navi__ · `src/Start.Cli/Commands/` — 17 files → code symbols / text NAV ranges
-<!-- navindex · 2026-12-22 · DO NOT EDIT BY HAND; regen via navindex skill · https://github.com/Codyte/navindex -->
-↑ repo tree: [`../../../__navi__.md`](../../../__navi__.md)
+# __navi__ · `codyte-cli/src/Start.Cli/Commands/` — 18 files → code symbols / text NAV ranges
+<!-- navindex · 2026-12-23 · DO NOT EDIT BY HAND; regen via navindex skill · https://github.com/Codyte/navindex -->
+↑ repo tree: [`../../../../__navi__.md`](../../../../__navi__.md)
 
 - **AuditCommand.cs** (241 ln)
   <sub>L11:class AuditCommand  L21:.Audit  L203:.BuildLegacyOrchestrationResponse</sub>
@@ -14,14 +14,16 @@
   <sub>L43:class BenchCommand  L48:.BenchAsync  L403:.BuildTelemetrySummary  L450:.NormalizeBenchTransport  L455:case "direct-exe"  L456:case "direct"  L457:case "exe"  L459:case "shim-ps1"  L460:case "ps1"  L462:case "shim"  L464:case "daemon"  L471:.ResolveTransportKind  L482:class BenchParityDigest  L503:.InspectBenchOutputParity  L541:.ExtractBenchTargetIdentity  L572:.WriteCanonicalJsonForParity  L610:.static  L622:.SplitCommandArgs</sub>
 - **ConvertCommand.cs** (710 ln) — 31K
   <sub>L21:class ConvertCommand  L41:class PreparedSignal  L51:class GeneratedArtifact  L61:.Convert  L147:.PrepareSignals  L194:.GenerateTargetArtifact  L209:case "twincat"  L214:case "ignition"  L219:case "codesys"  L224:case "tia"  L229:case "elipse"  L252:.GenerateTwinCatGvl  L293:.ResolveTwinCatAtClause  L309:.GenerateIgnitionTagsJson  L363:.GenerateCodesysPlcOpenXml  L413:.BuildTc6TypeElement  L432:.GenerateTiaCsv  L453:.GenerateElipseCsv  L473:.MapTypeForTarget  L477:case "ignition"  L490:case "tia"  L503:case "elipse"  L521:.SanitizeIdentifier  L534:.InferDirectionFromAddress …+13</sub>
-- **DetectCommand.cs** (171 ln)
+- **DetectCommand.cs** (174 ln)
   <sub>L21:class DetectCommand  L26:.Detect  L96:.DetectSuiteInstalled  L154:.FindInstalledCommand</sub>
-- **DoctorCommand.cs** (309 ln)
-  <sub>L21:class DoctorCommand  L26:.Doctor  L85:.FeedbackAsync  L216:.RedactFeedbackText  L286:.ReplaceCaseInsensitiveCount</sub>
-- **HelpCommand.cs** (106 ln)
+- **DoctorCommand.cs** (504 ln)
+  <sub>L21:class DoctorCommand  L26:.Doctor  L280:.FeedbackAsync  L411:.RedactFeedbackText  L481:.ReplaceCaseInsensitiveCount</sub>
+- **HelpCommand.cs** (107 ln)
   <sub>L21:class HelpCommand  L26:.Version  L43:.Help</sub>
-- **InstallCommand.cs** (274 ln)
-  <sub>L21:class InstallCommand  L26:.InstallAsync  L180:.EnsureShim  L221:.IsExternalManagedShim  L244:.ExtractZipSafe</sub>
+- **InstallCommand.cs** (417 ln)
+  <sub>L21:class InstallCommand  L26:.InstallAsync  L186:.EnsureShim  L243:.HasRunnableTarget  L265:.IsShimBroken  L293:.EnsureLocalBinOnUserPath  L308:.EnsureUserPath  L351:.PathListContains  L364:.IsExternalManagedShim  L387:.ExtractZipSafe</sub>
+- **MenuCommand.cs** (605 ln)
+  <sub>L11:class MenuOption  L13:.Id  L14:.Label  L15:.Detail  L18:class MenuCommand  L25:.BuildRootMenu  L40:.BuildInstallMenu  L61:.BuildUninstallMenu  L80:.BuildSkillsMenu  L91:.IsProductInstalled  L98:.MenuAsync  L128:.RunInteractiveLoopAsync  L141:case "detect"  L148:case "install"  L152:case "update"  L160:case "uninstall"  L164:case "skills"  L168:case "doctor"  L175:case "doctor-fix"  L186:.RunInstallSubmenuAsync  L205:.RunUninstallSubmenu  L244:.RunSkillsSubmenuAsync  L278:class UninstallResult  L287:.UninstallProduct …+9</sub>
 - **ProfileCommand.cs** (295 ln)
   <sub>L21:class ProfileCommand  L26:.Proj  L77:.Audit  L79:.Fat  L101:.Profile</sub>
 - **RecipeCommand.cs** (232 ln)

@@ -240,6 +240,56 @@ namespace Start.Cli.Commands
             return null;
         }
 
+        internal static bool HasRunnableTarget(ProductSpec p, string destDir)
+        {
+            if (p == null || string.IsNullOrWhiteSpace(destDir) || !Directory.Exists(destDir))
+                return false;
+
+            var candidates = new[]
+            {
+                Path.Combine(destDir, "scripts", p.Command + ".exe"),
+                Path.Combine(destDir, "runtime", p.Command + ".exe"),
+                Path.Combine(destDir, p.Command + ".exe"),
+                Path.Combine(destDir, p.Command + ".cmd"),
+                Path.Combine(destDir, "scripts", p.Command + ".ps1"),
+                Path.Combine(destDir, p.Command + ".py")
+            };
+            foreach (var c in candidates)
+            {
+                if (File.Exists(c))
+                    return true;
+            }
+            return false;
+        }
+
+        internal static bool IsShimBroken(string shimPath)
+        {
+            if (string.IsNullOrWhiteSpace(shimPath) || !File.Exists(shimPath))
+                return false;
+
+            try
+            {
+                var content = File.ReadAllText(shimPath, Encoding.UTF8);
+                var matches = Regex.Matches(content, "\"([^\"]+)\"");
+                var rootedCount = 0;
+                var existingCount = 0;
+                foreach (Match m in matches)
+                {
+                    var candidate = m.Groups[1].Value;
+                    if (string.IsNullOrWhiteSpace(candidate) || !Path.IsPathRooted(candidate))
+                        continue;
+                    rootedCount++;
+                    if (File.Exists(candidate))
+                        existingCount++;
+                }
+                return rootedCount > 0 && existingCount == 0;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
         internal static bool EnsureLocalBinOnUserPath(HubEnvironment env)
         {
             if (env == null || string.IsNullOrWhiteSpace(env.LocalBinDir))
