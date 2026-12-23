@@ -115,6 +115,11 @@ namespace Start.Cli.Commands
 
                     HubCommands.WriteInstalledMeta(destDir, version ?? "unknown", actualSha);
                     var shimCreated = EnsureShim(env, p, destDir);
+                    var userPathAdded = false;
+                    if (!string.IsNullOrEmpty(shimCreated))
+                    {
+                        userPathAdded = EnsureLocalBinOnUserPath(env);
+                    }
                     var installedBin = HubCommands.FindInstalledCommand(env, p, destDir);
                     object skillSyncSummary;
                     if (noSkillSync)
@@ -146,6 +151,7 @@ namespace Start.Cli.Commands
                         sha256 = actualSha,
                         installDir = destDir,
                         shim = shimCreated,
+                        userPathUpdated = userPathAdded,
                         skillSync = skillSyncSummary
                     });
                 }
@@ -232,6 +238,77 @@ namespace Start.Cli.Commands
                 return shimPath;
             }
             return null;
+        }
+
+        internal static bool EnsureLocalBinOnUserPath(HubEnvironment env)
+        {
+            if (env == null || string.IsNullOrWhiteSpace(env.LocalBinDir))
+                return false;
+            try
+            {
+                if (env.EnsureUserPath != null)
+                    return env.EnsureUserPath(env.LocalBinDir);
+                if (env.IsDefaultLocalBin && OperatingSystem.IsWindows())
+                    return EnsureUserPath(env.LocalBinDir);
+            }
+            catch { }
+            return false;
+        }
+
+        internal static bool EnsureUserPath(
+            string binDir,
+            Func<string> getUserPath = null,
+            Action<string> setUserPath = null,
+            Func<string> getProcessPath = null,
+            Action<string> setProcessPath = null)
+        {
+            if (string.IsNullOrWhiteSpace(binDir))
+                return false;
+
+            var trimmedBin = binDir.Trim();
+            var normBin = trimmedBin.TrimEnd('\\', '/');
+            if (string.IsNullOrEmpty(normBin))
+                return false;
+
+            var readUser = getUserPath ?? (() => Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User));
+            var writeUser = setUserPath ?? (v => Environment.SetEnvironmentVariable("Path", v, EnvironmentVariableTarget.User));
+            var readProc = getProcessPath ?? (() => Environment.GetEnvironmentVariable("Path"));
+            var writeProc = setProcessPath ?? (v => Environment.SetEnvironmentVariable("Path", v));
+
+            var userAdded = false;
+            var userPath = readUser() ?? string.Empty;
+            if (!PathListContains(userPath, normBin))
+            {
+                var updated = string.IsNullOrWhiteSpace(userPath)
+                    ? trimmedBin
+                    : userPath.TrimEnd(';') + ";" + trimmedBin;
+                writeUser(updated);
+                userAdded = true;
+            }
+
+            var procPath = readProc() ?? string.Empty;
+            if (!PathListContains(procPath, normBin))
+            {
+                var updatedProc = string.IsNullOrWhiteSpace(procPath)
+                    ? trimmedBin
+                    : procPath.TrimEnd(';') + ";" + trimmedBin;
+                writeProc(updatedProc);
+            }
+
+            return userAdded;
+        }
+
+        private static bool PathListContains(string pathValue, string normalizedDir)
+        {
+            if (string.IsNullOrWhiteSpace(pathValue))
+                return false;
+            foreach (var part in pathValue.Split(';'))
+            {
+                var p = part.Trim().TrimEnd('\\', '/');
+                if (string.Equals(p, normalizedDir, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
 
         private static bool IsExternalManagedShim(string shimPath, string destDir)

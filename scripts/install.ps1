@@ -133,13 +133,35 @@ try {
     }
 
     Write-Host "[Codyte] Installed Codyte CLI v$($latest.version) to $hubDir (zero UAC)."
+    Write-Host '[Codyte] Note: CMD, PowerShell 5.1, and PowerShell 7 all share User PATH (reopen already-open terminals if needed).'
     Write-Host '[Codyte] Next steps:'
+    Write-Host '  codyte menu'
     Write-Host '  codyte detect'
     Write-Host '  codyte skills install --apply'
     if ($SkipProj) {
         Write-Host '  codyte install proj --apply'
     }
     Write-Host '  codyte doctor'
+
+    $isInteractive = $false
+    try {
+        $isInteractive = [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected) -and (-not [Console]::IsOutputRedirected)
+    } catch {
+        $isInteractive = $false
+    }
+    if ($isInteractive) {
+        Write-Host ''
+        Write-Host '[Enter] Abrir menu interativo (codyte menu) | [Q] Sair' -NoNewline
+        try {
+            $key = [Console]::ReadKey($true)
+            Write-Host ''
+            if ($key.Key -eq [ConsoleKey]::Enter) {
+                & $shimPath menu
+            }
+        } catch {
+            Write-Host ''
+        }
+    }
 } finally {
     if (Test-Path -LiteralPath $tmpZip) {
         Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue

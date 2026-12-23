@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1 - 2026-12-23
+- **Interactive tree menu (`codyte menu`):** Pure `Console.ReadKey` arrow-key + single-digit TUI (zero external NuGet deps; works in CMD, PowerShell 5.1, PowerShell 7, and Windows Terminal) with root tree and submenus for detecting suites, installing CLIs (all 10 CLIs + "Instalar todos"), updating all CLIs, uninstalling installed CLIs with `S/N` confirmation, managing AI skills, and running `codyte doctor`. Strict non-TTY / `--json` guard returns structured JSON (`interactive_tty_required`, exit code `2`) without blocking.
+- **Idempotent User PATH ensure in `codyte install`:** `codyte install ... --apply` ensures `LocalBinDir` is present in `HKCU\Environment\Path` (`EnvironmentVariableTarget.User`) and current process `PATH` without duplicates, safely bypassed when using custom sandbox directories.
+- **Installer UX (`scripts/install.ps1`):** Added note that CMD, PowerShell 5.1, and PowerShell 7 share User PATH and interactive post-install prompt `[Enter] Abrir menu interativo (codyte menu) | [Q] Sair`.
+
 ## 0.8.0 - 2026-12-23
 - **Client-ready FAT `.xlsx` workbook (`codyte audit --xlsx <out.xlsx>`):** Pure C# OpenXML generator (zero external NuGet packages) emitting 4 styled tabs (`Resumo FAT`, `Divergências`, `Matriz IO`, `Checklist Loop Test`) with auto-filters, frozen headers, and XML control-char sanitization. Updated default baseline priority to `proj -> eplan -> PLC (tia/codesys/twincat) -> SCADA (elipse/ignition) -> cad`.
 - **Cross-vendor I/O converter (`codyte convert`):** Safe dry-run by default (`--apply` writes files) converting `io-manifest/v1` JSON into TwinCAT 3 `.TcGVL`, Ignition 8.1/8.3 `tags.json`, CODESYS PLCopen TC6 `GVL_IO.xml`, TIA Portal `PLC_Tags.csv`, and Elipse E3 `Elipse_Tags.csv` with deterministic type mapping and identifier sanitization (`<= 9,000 B` inline JSON).

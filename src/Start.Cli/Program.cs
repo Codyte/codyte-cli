@@ -21,10 +21,13 @@ namespace Start.Cli
             }
 
             var result = await RunAsync(env, args).ConfigureAwait(false);
-            var raw = result.RawOutput ?? HubCommands.Serialize(result.Payload);
-            var verb = (args != null && args.Length > 0) ? args[0] : "help";
-            var bounded = CliOutputGuard.EnforceForCurrentHost(raw, env.ScratchDir, verb, "START_CLI_OUTPUT_LIMIT", env.GetEnv);
-            Console.WriteLine(bounded);
+            if (!result.SuppressOutput)
+            {
+                var raw = result.RawOutput ?? HubCommands.Serialize(result.Payload);
+                var verb = (args != null && args.Length > 0) ? args[0] : "help";
+                var bounded = CliOutputGuard.EnforceForCurrentHost(raw, env.ScratchDir, verb, "START_CLI_OUTPUT_LIMIT", env.GetEnv);
+                Console.WriteLine(bounded);
+            }
             return result.ExitCode;
         }
 
@@ -46,6 +49,7 @@ namespace Start.Cli
             switch (verb)
             {
                 case "detect":  return HubCommands.Detect(env);
+                case "menu":    return await HubCommands.MenuAsync(env, rest).ConfigureAwait(false);
                 case "install": return await HubCommands.InstallAsync(env, rest).ConfigureAwait(false);
                 case "trial":   return await HubCommands.TrialAsync(env, rest).ConfigureAwait(false);
                 case "license": return await HubCommands.LicenseAsync(env, rest).ConfigureAwait(false);

@@ -11,6 +11,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Start.Cli;
+using Start.Cli.Commands;
 using Start.Cli.Kit;
 
 namespace Start.Cli.Tests
@@ -113,6 +114,8 @@ namespace Start.Cli.Tests
             await RunAsync("Wave8_D2_CanonicalTagParity_And_WildcardAddresses", Wave8Tests.TestCanonicalTagParityAndWildcardAddressesAsync);
             await RunAsync("Wave8_SingleSourceVersion_MatchesCsproj", Wave8Tests.TestSingleSourceVersionMatchesCsprojAsync);
             await RunAsync("Install_EnsureShim_ResolvesCommercialZipLayout_And_DoctorReportsInstalled", TestEnsureShimCommercialZipLayoutAsync);
+            await RunAsync("Menu_TreeStructure_NonTtyJsonGuard_And_UninstallSafety", TestMenuTreeNonTtyAndUninstallAsync);
+            await RunAsync("Install_EnsureUserPath_Idempotent_And_Sandboxed", TestEnsureUserPathIdempotentAndSandboxedAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -3262,6 +3265,157 @@ namespace Start.Cli.Tests
                 }
             }
             finally { Cleanup(e2eRoot); }
+        }
+
+        private static async Task TestMenuTreeNonTtyAndUninstallAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                // 1. Root tree structure
+                var rootMenu = MenuCommand.BuildRootMenu();
+                Assert(rootMenu.Count == 7, "root menu has 7 options");
+                Assert(rootMenu[0].Id == "detect" && rootMenu[1].Id == "install" && rootMenu[2].Id == "update" &&
+                       rootMenu[3].Id == "uninstall" && rootMenu[4].Id == "skills" && rootMenu[5].Id == "doctor" &&
+                       rootMenu[6].Id == "exit", "root menu option ids match expected tree");
+
+                var skillsMenu = MenuCommand.BuildSkillsMenu();
+                Assert(skillsMenu.Count == 4, "skills submenu has 3 actions + back");
+                Assert(skillsMenu[0].Id == "install" && skillsMenu[1].Id == "sync" && skillsMenu[2].Id == "info" && skillsMenu[3].Id == "back",
+                    "skills submenu ids match expected");
+
+                // 2. Install & uninstall submenus reflect live installed state
+                var projSpec = Catalog.FindProduct("proj");
+                var projDir = Path.Combine(env.InstallRoot, projSpec.InstallFolder);
+                Directory.CreateDirectory(projDir);
+                File.WriteAllText(Path.Combine(projDir, "proj.py"), "print('{}')");
+                var projShim = HubCommands.EnsureShim(env, projSpec, projDir);
+                Assert(File.Exists(projShim), "proj shim created for menu test");
+
+                var installMenu = MenuCommand.BuildInstallMenu(env);
+                Assert(installMenu.Count == 12, "install submenu has 10 CLIs + Instalar todos + Voltar");
+                Assert(installMenu[10].Id == "all" && installMenu[11].Id == "back", "install submenu ends with all + back");
+                var projOpt = installMenu[9];
+                Assert(projOpt.Id == "proj" && projOpt.Label.Contains("[instalado]"), "installed proj marked [instalado]");
+                var tiaOpt = installMenu[0];
+                Assert(tiaOpt.Id == "tia" && tiaOpt.Label.Contains("[disponível]"), "uninstalled tia marked [disponível]");
+
+                var uninstallMenu = MenuCommand.BuildUninstallMenu(env);
+                Assert(uninstallMenu.Count == 2 && uninstallMenu[0].Id == "proj" && uninstallMenu[1].Id == "back",
+                    "uninstall submenu lists only installed CLIs + back");
+
+                // 3. Strict non-TTY and --json guards (never block on ReadKey)
+                var nonTty = await MenuCommand.MenuAsync(env, Array.Empty<string>(), isInteractive: () => false);
+                Assert(nonTty.ExitCode == 2, "non-TTY menu returns exit code 2");
+                var nonTtyJson = HubCommands.Serialize(nonTty.Payload);
+                Assert(nonTtyJson.Contains("\"ok\":false") && nonTtyJson.Contains("\"verb\":\"menu\"") &&
+                       nonTtyJson.Contains("\"error\":\"interactive_tty_required\"") && nonTtyJson.Contains("codyte detect"),
+                    "non-TTY menu returns structured JSON error: " + nonTtyJson);
+
+                var jsonFlag = await MenuCommand.MenuAsync(env, new[] { "--json" }, isInteractive: () => true);
+                Assert(jsonFlag.ExitCode == 2, "--json menu returns exit code 2 even if interactive");
+                Assert(HubCommands.Serialize(jsonFlag.Payload).Contains("interactive_tty_required"), "--json menu reports interactive_tty_required");
+
+                var viaProgram = await Start.Cli.Program.RunAsync(env, new[] { "menu", "--json" });
+                Assert(viaProgram.ExitCode == 2, "Program.RunAsync routes menu verb");
+
+                var menuHelp = await Start.Cli.Program.RunAsync(env, new[] { "menu", "--help" });
+                Assert(menuHelp.ExitCode == 0, "menu --help returns exit 0");
+                Assert(Encoding.UTF8.GetByteCount(HubCommands.Serialize(menuHelp.Payload)) < 2048, "menu --help schema < 2 KB");
+
+                // 4. UninstallProduct runs uninstall.ps1 if present and cleans shim + managed dir
+                var ranUninstallScript = false;
+                Directory.CreateDirectory(Path.Combine(projDir, "scripts"));
+                File.WriteAllText(Path.Combine(projDir, "scripts", "uninstall.ps1"), "# mock uninstall");
+                env.RunProcess = (file, pArgs, wd) =>
+                {
+                    if (pArgs != null && Array.Exists(pArgs, a => a.EndsWith("uninstall.ps1", StringComparison.OrdinalIgnoreCase)))
+                        ranUninstallScript = true;
+                    return new ProcessResult { ExitCode = 0, StdOut = "ok" };
+                };
+
+                var unres = MenuCommand.UninstallProduct(env, projSpec);
+                Assert(unres.Ok, "UninstallProduct succeeds: " + unres.Message);
+                Assert(ranUninstallScript && unres.RanScript, "UninstallProduct invokes scripts/uninstall.ps1");
+                Assert(unres.RemovedShim && !File.Exists(projShim), "UninstallProduct removes shim");
+                Assert(unres.RemovedInstallDir && !Directory.Exists(projDir), "UninstallProduct removes managed installDir");
+
+                // 5. UninstallProduct never deletes external dev dirs outside InstallRoot
+                var extDir = Path.Combine(root, "external-cad-dev");
+                Directory.CreateDirectory(extDir);
+                var cadSpec = Catalog.FindProduct("cad");
+                env.GetEnv = name => name == cadSpec.EnvHomeVar ? extDir : null;
+                var extRes = MenuCommand.UninstallProduct(env, cadSpec);
+                Assert(extRes.Ok && !extRes.RemovedInstallDir && Directory.Exists(extDir),
+                    "UninstallProduct refuses to delete external dir outside InstallRoot");
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestEnsureUserPathIdempotentAndSandboxedAsync()
+        {
+            // 1. Pure unit tests on InstallCommand.EnsureUserPath with mock delegates
+            string mockUserPath = null;
+            string mockProcPath = @"C:\Windows\System32";
+            var userWrites = 0;
+
+            var added1 = InstallCommand.EnsureUserPath(
+                @"C:\Users\Demo\.local\bin",
+                getUserPath: () => mockUserPath,
+                setUserPath: v => { mockUserPath = v; userWrites++; },
+                getProcessPath: () => mockProcPath,
+                setProcessPath: v => mockProcPath = v);
+
+            Assert(added1, "first EnsureUserPath call adds to empty User PATH");
+            Assert(userWrites == 1 && mockUserPath == @"C:\Users\Demo\.local\bin", "User PATH set cleanly");
+            Assert(mockProcPath.Contains(@"C:\Users\Demo\.local\bin"), "process PATH also updated");
+
+            // Idempotent with trailing slash + different case
+            var added2 = InstallCommand.EnsureUserPath(
+                @"c:\users\demo\.local\bin\",
+                getUserPath: () => mockUserPath,
+                setUserPath: v => { mockUserPath = v; userWrites++; },
+                getProcessPath: () => mockProcPath,
+                setProcessPath: v => mockProcPath = v);
+
+            Assert(!added2 && userWrites == 1, "second EnsureUserPath call is idempotent (no duplicate write)");
+
+            // Appends cleanly to existing User PATH
+            mockUserPath = @"C:\Tools\Bin;";
+            var added3 = InstallCommand.EnsureUserPath(
+                @"C:\Users\Demo\.local\bin",
+                getUserPath: () => mockUserPath,
+                setUserPath: v => { mockUserPath = v; userWrites++; },
+                getProcessPath: () => mockProcPath,
+                setProcessPath: v => mockProcPath = v);
+
+            Assert(added3 && mockUserPath == @"C:\Tools\Bin;C:\Users\Demo\.local\bin", "EnsureUserPath appends without double semicolon");
+
+            // 2. Integration with InstallAsync --apply via mockable EnsureUserPath delegate
+            var zipBytes = MakeZip(("proj.py", "print('{}')"), ("SKILL.md", "# Proj\n"));
+            var sha = HubCommands.ComputeSha256Hex(zipBytes);
+            var handler = new MockHttpHandler(req =>
+            {
+                if (req.RequestUri.AbsolutePath == "/proj-cli/latest.json")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "0.4.0", sha256 = sha }), Encoding.UTF8, "application/json") };
+                if (req.RequestUri.AbsolutePath == "/proj-cli/pacote.zip")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(zipBytes) };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var env = CreateSandbox(out var root, handler);
+            try
+            {
+                Assert(!env.IsDefaultLocalBin, "sandbox env defaults IsDefaultLocalBin=false");
+                string capturedBinDir = null;
+                env.EnsureUserPath = dir => { capturedBinDir = dir; return true; };
+
+                var res = await HubCommands.InstallAsync(env, new[] { "proj", "--apply" });
+                Assert(res.ExitCode == 0, "install proj --apply succeeds");
+                Assert(capturedBinDir == env.LocalBinDir, "InstallAsync invokes EnsureUserPath with env.LocalBinDir");
+                Assert(HubCommands.Serialize(res.Payload).Contains("\"userPathUpdated\":true"), "payload reports userPathUpdated: true");
+            }
+            finally { Cleanup(root); }
         }
     }
 }

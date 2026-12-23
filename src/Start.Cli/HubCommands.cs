@@ -13,6 +13,7 @@ namespace Start.Cli
         public int ExitCode { get; set; }
         public object Payload { get; set; }
         public string RawOutput { get; set; }
+        public bool SuppressOutput { get; set; }
     }
 
     internal static class HubCommands
@@ -36,6 +37,7 @@ namespace Start.Cli
         public static string Serialize(object payload) => JsonSerializer.Serialize(payload, JsonOpts);
 
         public static CommandOutput Detect(HubEnvironment env) => DetectCommand.Detect(env);
+        public static Task<CommandOutput> MenuAsync(HubEnvironment env, string[] args) => MenuCommand.MenuAsync(env, args);
         internal static string FindInstalledCommand(HubEnvironment env, ProductSpec p, string installDir) => DetectCommand.FindInstalledCommand(env, p, installDir);
 
         public static Task<CommandOutput> InstallAsync(HubEnvironment env, string[] args) => InstallCommand.InstallAsync(env, args);

@@ -48,6 +48,7 @@ namespace Start.Cli.Commands
             var verbs = new Dictionary<string, (string Mode, string Summary, string Usage, string[] Flags)>(StringComparer.OrdinalIgnoreCase)
             {
                 ["detect"]  = ("read-only", "Detect installed engineering suites, START CLIs, licenses, and AI agent hosts.", "codyte detect", Array.Empty<string>()),
+                ["menu"]    = ("interactive", "Open interactive arrow-key tree menu to detect, install, update, uninstall CLIs and manage skills.", "codyte menu", Array.Empty<string>()),
                 ["install"] = ("dry-run/--apply", "Download, SHA-256 verify, install a START CLI or Proj-CLI, and auto-sync agent skills/rules.", "codyte install <cad|tia|revit|solid|codesys|elipse|eplan|ignition|twincat|proj|all> [--apply] [--no-skill-sync]", new[] { "--apply", "--no-skill-sync" }),
                 ["trial"]   = ("interactive/loopback", "Launch Turnstile-protected 14-day browser trial with RFC 8252 loopback or pickup code.", "codyte trial <cli> [--email <addr>] [--headless] [--dry-run]", new[] { "--email", "--headless", "--dry-run", "--timeout" }),
                 ["license"] = ("dry-run/--apply", "Install a local .lic file or redeem a one-time START-XXXX-XXXX pickup code.", "codyte license <cli> (--file <path> | --pickup <code>) [--apply]", new[] { "--file", "--pickup", "--apply" }),

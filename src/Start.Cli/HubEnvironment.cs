@@ -32,6 +32,8 @@ namespace Start.Cli
         public string InstallRoot { get; set; }
         public string HubInstallDir { get; set; }
         public string LocalBinDir { get; set; }
+        public bool IsDefaultLocalBin { get; set; }
+        public Func<string, bool> EnsureUserPath { get; set; }
         public string UserProfileDir { get; set; }
         public string ScratchDir { get; set; }
         public string LocalSkillsSourceDir { get; set; }
@@ -102,6 +104,7 @@ namespace Start.Cli
                 InstallRoot = installRoot,
                 HubInstallDir = hubDir,
                 LocalBinDir = localBin,
+                IsDefaultLocalBin = string.IsNullOrWhiteSpace(binOverride),
                 UserProfileDir = userProfile,
                 ScratchDir = scratchDir,
                 LocalSkillsSourceDir = string.IsNullOrWhiteSpace(skillsSrcOverride) ? null : skillsSrcOverride.Trim(),
