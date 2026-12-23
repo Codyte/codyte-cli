@@ -112,6 +112,7 @@ namespace Start.Cli.Tests
             await RunAsync("Wave8_D1_SubcommandHelpFlags_RouteToSchema", Wave8Tests.TestSubcommandHelpFlagsRouteToSchemaAsync);
             await RunAsync("Wave8_D2_CanonicalTagParity_And_WildcardAddresses", Wave8Tests.TestCanonicalTagParityAndWildcardAddressesAsync);
             await RunAsync("Wave8_SingleSourceVersion_MatchesCsproj", Wave8Tests.TestSingleSourceVersionMatchesCsprojAsync);
+            await RunAsync("Install_EnsureShim_ResolvesCommercialZipLayout_And_DoctorReportsInstalled", TestEnsureShimCommercialZipLayoutAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -3148,6 +3149,119 @@ namespace Start.Cli.Tests
                 }
             }
             finally { Cleanup(root); }
+        }
+
+        private static async Task TestEnsureShimCommercialZipLayoutAsync()
+        {
+            // 1. Unit checks for EnsureShim priority order: scripts/<cmd>.exe > runtime/<cmd>.exe > scripts/<cmd>.ps1
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var ignSpec = Catalog.FindProduct("ignition");
+                var ignDest = Path.Combine(env.InstallRoot, ignSpec.InstallFolder);
+                Directory.CreateDirectory(Path.Combine(ignDest, "scripts"));
+                Directory.CreateDirectory(Path.Combine(ignDest, "runtime"));
+                var ignScriptsExe = Path.Combine(ignDest, "scripts", "ignition.exe");
+                var ignRuntimeExe = Path.Combine(ignDest, "runtime", "ignition.exe");
+                var ignScriptsPs1 = Path.Combine(ignDest, "scripts", "ignition.ps1");
+                File.WriteAllText(ignScriptsExe, "MOCK-IGNITION-SHIM");
+                File.WriteAllText(ignRuntimeExe, "MOCK-IGNITION-RUNTIME");
+                File.WriteAllText(ignScriptsPs1, "Write-Output '{\"ok\":true}'");
+
+                var ignShim = HubCommands.EnsureShim(env, ignSpec, ignDest);
+                Assert(ignShim == Path.Combine(env.LocalBinDir, "ignition.cmd"), "EnsureShim returns ignition.cmd path");
+                Assert(File.Exists(ignShim), "ignition.cmd shim created");
+                var ignShimText = File.ReadAllText(ignShim, Encoding.ASCII);
+                Assert(ignShimText.Contains("\"" + ignScriptsExe + "\" %*"), "EnsureShim prefers scripts/ignition.exe over runtime/ignition.exe");
+                Assert(HubCommands.FindInstalledCommand(env, ignSpec, ignDest) == ignShim, "FindInstalledCommand resolves ignition.cmd in LocalBinDir");
+
+                var tcSpec = Catalog.FindProduct("twincat");
+                var tcDest = Path.Combine(env.InstallRoot, tcSpec.InstallFolder);
+                Directory.CreateDirectory(Path.Combine(tcDest, "runtime"));
+                var tcRuntimeExe = Path.Combine(tcDest, "runtime", "twincat.exe");
+                File.WriteAllText(tcRuntimeExe, "MOCK-TWINCAT-RUNTIME");
+
+                var tcShim = HubCommands.EnsureShim(env, tcSpec, tcDest);
+                Assert(tcShim == Path.Combine(env.LocalBinDir, "twincat.cmd"), "EnsureShim returns twincat.cmd path");
+                Assert(File.Exists(tcShim), "twincat.cmd shim created");
+                var tcShimText = File.ReadAllText(tcShim, Encoding.ASCII);
+                Assert(tcShimText.Contains("\"" + tcRuntimeExe + "\" %*"), "EnsureShim resolves runtime/twincat.exe");
+                Assert(HubCommands.FindInstalledCommand(env, tcSpec, tcDest) == tcShim, "FindInstalledCommand resolves twincat.cmd in LocalBinDir");
+
+                var cadSpec = Catalog.FindProduct("cad");
+                var cadDest = Path.Combine(env.InstallRoot, cadSpec.InstallFolder);
+                Directory.CreateDirectory(Path.Combine(cadDest, "scripts"));
+                var cadPs1 = Path.Combine(cadDest, "scripts", "cad.ps1");
+                File.WriteAllText(cadPs1, "Write-Output '{\"ok\":true}'");
+
+                var cadShim = HubCommands.EnsureShim(env, cadSpec, cadDest);
+                Assert(cadShim == Path.Combine(env.LocalBinDir, "cad.cmd"), "EnsureShim returns cad.cmd path for scripts/cad.ps1");
+                var cadShimText = File.ReadAllText(cadShim, Encoding.ASCII);
+                Assert(cadShimText.Contains("pwsh -NoProfile -ExecutionPolicy Bypass -File \"" + cadPs1 + "\" %*"),
+                    "EnsureShim wraps scripts/cad.ps1 with pwsh -NoProfile -ExecutionPolicy Bypass -File");
+            }
+            finally { Cleanup(root); }
+
+            // 2. End-to-end InstallAsync + Doctor with commercial zip layout (ignition + twincat)
+            var ignZip = MakeZip(
+                ("scripts/ignition.exe", "IGN-SHIM"),
+                ("runtime/ignition.exe", "IGN-RT"),
+                ("scripts/ignition.ps1", "Write-Output '{}'"),
+                ("SKILL.md", "# Ignition Skill\n"));
+            var ignSha = HubCommands.ComputeSha256Hex(ignZip);
+
+            var tcZip = MakeZip(
+                ("runtime/twincat.exe", "TC-RT"),
+                ("SKILL.md", "# TwinCAT Skill\n"));
+            var tcSha = HubCommands.ComputeSha256Hex(tcZip);
+
+            var handler = new MockHttpHandler(req =>
+            {
+                var p = req.RequestUri.AbsolutePath;
+                if (p == "/ignition-cli/latest.json")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "0.2.0", sha256 = ignSha }), Encoding.UTF8, "application/json") };
+                if (p == "/ignition-cli/pacote.zip")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(ignZip) };
+                if (p == "/twincat-cli/latest.json")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "0.2.0", sha256 = tcSha }), Encoding.UTF8, "application/json") };
+                if (p == "/twincat-cli/pacote.zip")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(tcZip) };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var e2eEnv = CreateSandbox(out var e2eRoot, handler);
+            try
+            {
+                var ignRes = await HubCommands.InstallAsync(e2eEnv, new[] { "ignition", "--apply" });
+                Assert(ignRes.ExitCode == 0, "install ignition --apply exit 0");
+                var ignJson = HubCommands.Serialize(ignRes.Payload);
+                Assert(!ignJson.Contains("\"shim\":null"), "ignition install shim must not be null: " + ignJson);
+                Assert(!ignJson.Contains("binary-not-installed"), "ignition install must run skillSync: " + ignJson);
+                Assert(File.Exists(Path.Combine(e2eEnv.UserProfileDir, ".claude", "skills", "ignition", "SKILL.md")), "ignition skill synced");
+
+                var tcRes = await HubCommands.InstallAsync(e2eEnv, new[] { "twincat", "--apply" });
+                Assert(tcRes.ExitCode == 0, "install twincat --apply exit 0");
+                var tcJson = HubCommands.Serialize(tcRes.Payload);
+                Assert(!tcJson.Contains("\"shim\":null"), "twincat install shim must not be null: " + tcJson);
+                Assert(!tcJson.Contains("binary-not-installed"), "twincat install must run skillSync: " + tcJson);
+                Assert(File.Exists(Path.Combine(e2eEnv.UserProfileDir, ".claude", "skills", "twincat", "SKILL.md")), "twincat skill synced");
+
+                var docRes = HubCommands.Doctor(e2eEnv, Array.Empty<string>());
+                Assert(docRes.ExitCode == 0, "doctor exit 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(docRes.Payload)))
+                {
+                    bool ignInstalled = false, tcInstalled = false;
+                    foreach (var cli in doc.RootElement.GetProperty("clis").EnumerateArray())
+                    {
+                        var id = cli.GetProperty("id").GetString();
+                        if (id == "ignition") ignInstalled = cli.GetProperty("installed").GetBoolean();
+                        if (id == "twincat") tcInstalled = cli.GetProperty("installed").GetBoolean();
+                    }
+                    Assert(ignInstalled, "doctor must report ignition installed: true");
+                    Assert(tcInstalled, "doctor must report twincat installed: true");
+                }
+            }
+            finally { Cleanup(e2eRoot); }
         }
     }
 }

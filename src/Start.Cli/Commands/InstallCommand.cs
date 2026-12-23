@@ -194,20 +194,36 @@ namespace Start.Cli.Commands
                 return shimPath;
             }
 
-            var exeInDest = Path.Combine(destDir, p.Command + ".exe");
-            var cmdInDest = Path.Combine(destDir, p.Command + ".cmd");
-            var pyInDest = Path.Combine(destDir, p.Command + ".py");
-
-            if (File.Exists(exeInDest))
+            var exeCandidates = new[]
             {
-                File.WriteAllText(shimPath, "@echo off\r\n\"" + exeInDest + "\" %*\r\n", Encoding.ASCII);
-                return shimPath;
+                Path.Combine(destDir, "scripts", p.Command + ".exe"),
+                Path.Combine(destDir, "runtime", p.Command + ".exe"),
+                Path.Combine(destDir, p.Command + ".exe")
+            };
+            foreach (var exePath in exeCandidates)
+            {
+                if (File.Exists(exePath))
+                {
+                    File.WriteAllText(shimPath, "@echo off\r\n\"" + exePath + "\" %*\r\n", Encoding.ASCII);
+                    return shimPath;
+                }
             }
+
+            var cmdInDest = Path.Combine(destDir, p.Command + ".cmd");
             if (File.Exists(cmdInDest))
             {
                 File.WriteAllText(shimPath, "@echo off\r\ncall \"" + cmdInDest + "\" %*\r\n", Encoding.ASCII);
                 return shimPath;
             }
+
+            var ps1InScripts = Path.Combine(destDir, "scripts", p.Command + ".ps1");
+            if (File.Exists(ps1InScripts))
+            {
+                File.WriteAllText(shimPath, "@echo off\r\npwsh -NoProfile -ExecutionPolicy Bypass -File \"" + ps1InScripts + "\" %*\r\n", Encoding.ASCII);
+                return shimPath;
+            }
+
+            var pyInDest = Path.Combine(destDir, p.Command + ".py");
             if (File.Exists(pyInDest))
             {
                 var bundledPy = Path.Combine(destDir, "python", "python.exe");

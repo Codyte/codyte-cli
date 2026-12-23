@@ -157,8 +157,11 @@ namespace Start.Cli.Commands
             {
                 Path.Combine(env.LocalBinDir, p.Command + ".exe"),
                 Path.Combine(env.LocalBinDir, p.Command + ".cmd"),
+                Path.Combine(installDir, "scripts", p.Command + ".exe"),
+                Path.Combine(installDir, "runtime", p.Command + ".exe"),
                 Path.Combine(installDir, p.Command + ".exe"),
                 Path.Combine(installDir, p.Command + ".cmd"),
+                Path.Combine(installDir, "scripts", p.Command + ".ps1"),
                 Path.Combine(installDir, p.Command + ".py")
             };
             foreach (var c in candidates)
