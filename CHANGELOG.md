@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.3 - 2026-12-23
+- **Hub version check in `codyte doctor`:** Queries the latest published `codyte-cli` version (`hubLatestVersion`, `hubUpdateAvailable`) with a 1,500 ms timeout and suggests `codyte update --all --apply` in `next` when an update is available.
+- **Offline mode (`--offline`):** Added `--offline` flag to `codyte doctor` (skipping the remote hub version check for air-gapped or fast local diagnostics).
+
 ## 0.8.2 - 2026-12-23
 - **Environment self-repair (`codyte doctor --fix [--dry-run]`):** Idempotently ensures `LocalBinDir` is present in User `PATH`, detects missing or broken `.cmd` shims (`HasRunnableTarget`, `IsShimBroken`) for installed CLIs and recreates them, and emits actionable `codyte trial` / `codyte skills install` next steps (`--dry-run` previews repairs without modifying disk or registry).
 - **Menu integration (`codyte menu`):** Added root menu option `Reparar ambiente (doctor --fix: PATH + shims)`.

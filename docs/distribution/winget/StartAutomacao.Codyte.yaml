@@ -3,7 +3,7 @@
 # Canonical direct mirror: https://startautomation.com.br/codyte/pacote.zip
 
 PackageIdentifier: StartAutomacao.Codyte
-PackageVersion: 0.8.2
+PackageVersion: 0.8.3
 PackageLocale: en-US
 Publisher: START Automacao
 PublisherUrl: https://startautomation.com.br
@@ -37,7 +37,7 @@ Tags:
   - twincat
   - ignition
   - eplan
-ReleaseNotesUrl: https://github.com/Codyte/codyte-cli/releases/tag/v0.8.2
+ReleaseNotesUrl: https://github.com/Codyte/codyte-cli/releases/tag/v0.8.3
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -47,7 +47,7 @@ Commands:
   - codyte
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/Codyte/codyte-cli/releases/download/v0.8.2/codyte-cli-0.8.2-win-x64.zip
-    InstallerSha256: 5EA1E38732E3C10F34659C304E5D51EAAD228D3AA9C13B696028351B0D9F40F0
+    InstallerUrl: https://github.com/Codyte/codyte-cli/releases/download/v0.8.3/codyte-cli-0.8.3-win-x64.zip
+    InstallerSha256: ABA6A7AA1E8347DCACEED70FFB5B4504BC493D709F5AB09BDF0AFAF08F12B358
 ManifestType: singleton
 ManifestVersion: 1.6.0

@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
   "name": "io.github.codyte/codyte-cli",
   "displayName": "Codyte CLI Hub — Industrial Engineering MCP Gateway",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "description": "Free MIT stdio MCP gateway and CLI hub for 9 commercial industrial engineering CLIs (Siemens TIA Portal, AutoCAD, SOLIDWORKS, Revit, CODESYS, Elipse E3, EPLAN P8, Ignition, Beckhoff TwinCAT 3) plus free Proj-CLI engineering document indexing.",
   "license": "MIT",
   "homepage": "https://startautomation.com.br/codyte/",
