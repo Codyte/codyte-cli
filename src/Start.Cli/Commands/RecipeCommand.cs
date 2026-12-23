@@ -32,7 +32,7 @@ namespace Start.Cli.Commands
                 Clis = new[] { "codyte", "proj", "eplan", "tia", "elipse" },
                 Steps = new[]
                 {
-                    "codyte proj io-manifest --db ./proj.db --out ./manifests/proj.io-manifest.json",
+                    "codyte proj io-manifest ./io-list.xlsx --out ./manifests/proj.io-manifest.json --apply",
                     "eplan io-manifest ./panel.elk --out ./manifests/eplan.io-manifest.json --apply",
                     "tia io-manifest --project ./plc.ap21 --out ./manifests/tia.io-manifest.json",
                     "elipse io-manifest --domain ./scada.dom --out ./manifests/elipse.io-manifest.json",
@@ -124,7 +124,7 @@ namespace Start.Cli.Commands
                 Steps = new[]
                 {
                     "codyte proj index ./docs --db ./proj.db",
-                    "codyte proj bom-audit --db ./proj.db",
+                    "codyte proj bom audit ./bom.xlsx",
                     "eplan bom ./panel.elk --out ./bom/eplan-bom.json",
                     "cad bom ./layout.dwg --out ./bom/cad-bom.json"
                 },
@@ -139,7 +139,7 @@ namespace Start.Cli.Commands
                 Steps = new[]
                 {
                     "codyte proj index ./spec-pdfs --db ./proj.db",
-                    "codyte proj io-manifest --db ./proj.db --out ./gate/proj.io-manifest.json",
+                    "codyte proj io-manifest ./io-list.xlsx --out ./gate/proj.io-manifest.json --apply",
                     "tia io-manifest --project ./plc.ap21 --out ./gate/tia.io-manifest.json",
                     "codyte audit --dir ./gate --strict --xlsx ./gate/compliance.xlsx"
                 },

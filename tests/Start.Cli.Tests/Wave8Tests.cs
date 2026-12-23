@@ -383,9 +383,160 @@ namespace Start.Cli.Tests
                 }
             }
 
+            // D3: ensure proj io-manifest recipe steps use valid positional source + --apply (never --db)
+            foreach (var checkId in new[] { "pre-fat-audit", "spec-to-plc-verify" })
+            {
+                var rJson = HubCommands.Serialize(HubCommands.Recipe(new[] { checkId, "--json" }).Payload);
+                Assert(!rJson.Contains("proj io-manifest --db"), checkId + " must not use invalid 'proj io-manifest --db'");
+                Assert(rJson.Contains("proj io-manifest ./io-list.xlsx") && rJson.Contains("--apply"), checkId + " must use valid proj io-manifest syntax with --apply");
+            }
+
             // Unknown recipe returns exit 2
             var bad = HubCommands.Recipe(new[] { "nonexistent-recipe" });
             Assert(bad.ExitCode == 2, "unknown recipe returns exit 2");
+            return Task.CompletedTask;
+        }
+
+        public static async Task TestSubcommandHelpFlagsRouteToSchemaAsync()
+        {
+            var root = CreateTempDir("help-route");
+            try
+            {
+                var env = MakeSandboxEnv(root);
+                foreach (var verb in new[] { "audit", "convert", "recipe", "detect", "proj", "mcp", "install" })
+                {
+                    foreach (var flag in new[] { "--help", "-h" })
+                    {
+                        var res = await Start.Cli.Program.RunAsync(env, new[] { verb, flag });
+                        Assert(res.ExitCode == 0, verb + " " + flag + " must exit 0, got " + res.ExitCode);
+                        var json = HubCommands.Serialize(res.Payload);
+                        Assert(Utf8NoBom.GetByteCount(json) < 2048, verb + " " + flag + " schema < 2 KB");
+                        using (var doc = JsonDocument.Parse(json))
+                        {
+                            Assert(doc.RootElement.GetProperty("ok").GetBoolean(), verb + " " + flag + " ok=true");
+                            Assert(doc.RootElement.GetProperty("verb").GetString() == verb, verb + " " + flag + " echoes verb");
+                            Assert(doc.RootElement.GetProperty("schema").GetString() == "start-cli/verb-schema/v1", verb + " " + flag + " returns schema");
+                        }
+                    }
+                }
+            }
+            finally { SafeDelete(root); }
+        }
+
+        public static Task TestCanonicalTagParityAndWildcardAddressesAsync()
+        {
+            var root = CreateTempDir("d2-parity");
+            try
+            {
+                var env = MakeSandboxEnv(root);
+                var projPath = Path.Combine(root, "proj.io-manifest.json");
+                var tcPath = Path.Combine(root, "twincat.io-manifest.json");
+                var ignPath = Path.Combine(root, "ignition.io-manifest.json");
+
+                File.WriteAllText(projPath, JsonSerializer.Serialize(new
+                {
+                    schema = "io-manifest/v1",
+                    source = new { cli = "proj", version = "0.5.0", project = "UNIT_100" },
+                    signals = new object[]
+                    {
+                        new { tag = "FIT-101", address = "%IX0.0", direction = "DI", dataType = "BOOL" },
+                        new { tag = "FIT-102", address = "%IX0.1", direction = "DI", dataType = "BOOL" },
+                        new { tag = "PT-201", address = "%IW64", direction = "AI", dataType = "REAL" },
+                        new { tag = "LT-301", address = "%IW68", direction = "AI", dataType = "REAL" },
+                        new { tag = "XV-401", address = "%QX0.0", direction = "DO", dataType = "BOOL" },
+                        new { tag = "PUMP-01-CMD", address = "%QX0.1", direction = "DO", dataType = "BOOL" },
+                        new { tag = "PUMP-01-RUN", address = "%IX0.2", direction = "DI", dataType = "BOOL" },
+                        new { tag = "TT-201", address = "%IW72", direction = "AI", dataType = "INT" },
+                        new { tag = "FCV-101-SP", address = "%QW64", direction = "AO", dataType = "REAL" },
+                        new { tag = "LS-501", address = "%IX0.3", direction = "DI", dataType = "BOOL" },
+                        new { tag = "ESTOP-01", address = "%IX0.4", direction = "DI", dataType = "BOOL" },
+                        new { tag = "ALM-HORN", address = "%QX0.2", direction = "DO", dataType = "BOOL" }
+                    }
+                }), Utf8NoBom);
+
+                // TwinCAT uses GVL/Program qualifiers, underscores instead of hyphens, and symbolic wildcards (%I*, %Q*)
+                File.WriteAllText(tcPath, JsonSerializer.Serialize(new
+                {
+                    schema = "io-manifest/v1",
+                    source = new { cli = "twincat", version = "0.3.0", project = "UNIT_100" },
+                    signals = new object[]
+                    {
+                        new { tag = "GVL_IO.FIT_101", address = "%I*", direction = "DI", dataType = "BOOL" },
+                        new { tag = "GVL_CUSTOM.FIT_102", address = "%i*", direction = "DI", dataType = "BOOL" },
+                        new { tag = "Program:Main.PT_201", address = "%I*", direction = "AI", dataType = "REAL" },
+                        new { tag = "IO/LT_301", address = "%I*", direction = "AI", dataType = "REAL" },
+                        new { tag = "GVL_IO.XV_401", address = "%Q*", direction = "DO", dataType = "BOOL" },
+                        new { tag = "GVL_IO.PUMP_01_CMD", address = "%q*", direction = "DO", dataType = "BOOL" },
+                        new { tag = "GVL_IO.PUMP_01_RUN", address = "%I*", direction = "DI", dataType = "BOOL" },
+                        new { tag = "GVL_IO.TT_201", address = "%I*", direction = "AI", dataType = "INT" },
+                        new { tag = "GVL_IO.FCV_101_SP", address = "%Q*", direction = "AO", dataType = "REAL" },
+                        new { tag = "GVL_IO.LS_501", address = "%I*", direction = "DI", dataType = "BOOL" },
+                        new { tag = "GVL_IO.ESTOP_01", address = "%I*", direction = "DI", dataType = "BOOL" },
+                        new { tag = "GVL_IO.ALM_HORN", address = "%Q*", direction = "DO", dataType = "BOOL" }
+                    }
+                }), Utf8NoBom);
+
+                // Ignition uses [provider]Folder/Leaf naming + concrete addresses + IN/OUT
+                File.WriteAllText(ignPath, JsonSerializer.Serialize(new
+                {
+                    schema = "io-manifest/v1",
+                    source = new { cli = "ignition", version = "0.2.0", project = "UNIT_100" },
+                    signals = new object[]
+                    {
+                        new { tag = "[default]UNIT_100/FIT_101", address = "%IX0.0", direction = "IN", dataType = "Boolean" },
+                        new { tag = "[default]UNIT_100/FIT_102", address = "%IX0.1", direction = "IN", dataType = "Boolean" },
+                        new { tag = "[default]UNIT_100/PT_201", address = "%IW64", direction = "IN", dataType = "Float4" },
+                        new { tag = "[default]UNIT_100/LT_301", address = "%IW68", direction = "IN", dataType = "Float4" },
+                        new { tag = "[default]UNIT_100/XV_401", address = "%QX0.0", direction = "OUT", dataType = "Boolean" },
+                        new { tag = "[default]UNIT_100/PUMP_01_CMD", address = "%QX0.1", direction = "OUT", dataType = "Boolean" },
+                        new { tag = "[default]UNIT_100/PUMP_01_RUN", address = "%IX0.2", direction = "IN", dataType = "Boolean" },
+                        new { tag = "[default]UNIT_100/TT_201", address = "%IW72", direction = "IN", dataType = "Int2" },
+                        new { tag = "[default]UNIT_100/FCV_101_SP", address = "%QW64", direction = "OUT", dataType = "Float4" },
+                        new { tag = "[default]UNIT_100/LS_501", address = "%IX0.3", direction = "IN", dataType = "Boolean" },
+                        new { tag = "[default]UNIT_100/ESTOP_01", address = "%IX0.4", direction = "IN", dataType = "Boolean" },
+                        new { tag = "[default]UNIT_100/ALM_HORN", address = "%QX0.2", direction = "OUT", dataType = "Boolean" }
+                    }
+                }), Utf8NoBom);
+
+                // Clean 100% parity with --strict -> exit 0, 0 errors, 0 warnings
+                var cleanRes = HubCommands.Audit(env, new[] { "--dir", root, "--strict" });
+                Assert(cleanRes.ExitCode == 0, "D2 canonical+wildcard audit --strict must exit 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(cleanRes.Payload)))
+                {
+                    var sum = doc.RootElement.GetProperty("summary");
+                    Assert(sum.GetProperty("baselineDiscipline").GetString() == "proj", "baseline=proj");
+                    Assert(sum.GetProperty("overallMatchPct").GetDouble() == 100.0, "overallMatchPct must be 100.0, got " + sum.GetProperty("overallMatchPct").GetDouble());
+                    Assert(sum.GetProperty("errorCount").GetInt32() == 0, "0 errors");
+                    Assert(sum.GetProperty("warningCount").GetInt32() == 0, "0 warnings (no false wildcard duplicate-address)");
+                }
+
+                // Seed real divergences (missing tag, direction mismatch, concrete address mismatch, concrete duplicate address) -> MUST fail --strict
+                var badTarget = Path.Combine(root, "tia-bad.io-manifest.json");
+                File.WriteAllText(badTarget, JsonSerializer.Serialize(new
+                {
+                    schema = "io-manifest/v1",
+                    source = new { cli = "tia", project = "UNIT_100" },
+                    signals = new object[]
+                    {
+                        new { tag = "FIT_101", address = "%IX9.9", direction = "DI", dataType = "BOOL" }, // concrete address-mismatch
+                        new { tag = "FIT_102", address = "%IX0.1", direction = "DO", dataType = "BOOL" }, // direction-mismatch
+                        new { tag = "PT_201", address = "%IW64", direction = "AI", dataType = "REAL" },
+                        new { tag = "LT_301", address = "%IW64", direction = "AI", dataType = "REAL" }   // concrete duplicate-address + 8 missing
+                    }
+                }), Utf8NoBom);
+
+                var badRes = HubCommands.Audit(env, new[] { "--baseline", projPath, "--compare", badTarget, "--strict" });
+                Assert(badRes.ExitCode == 1, "seeded real divergences must fail --strict with exit 1");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(badRes.Payload)))
+                {
+                    var rules = doc.RootElement.GetProperty("findings").EnumerateArray().Select(f => f.GetProperty("rule").GetString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    Assert(rules.Contains("missing-in-discipline"), "flags missing-in-discipline");
+                    Assert(rules.Contains("direction-mismatch"), "flags direction-mismatch");
+                    Assert(rules.Contains("address-mismatch"), "flags concrete address-mismatch");
+                    Assert(rules.Contains("duplicate-address"), "flags concrete duplicate-address");
+                }
+            }
+            finally { SafeDelete(root); }
             return Task.CompletedTask;
         }
 

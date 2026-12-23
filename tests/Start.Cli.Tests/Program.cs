@@ -109,6 +109,8 @@ namespace Start.Cli.Tests
             await RunAsync("Wave8_Audit_XlsxWorkbook_And_ProjBaselinePriority", Wave8Tests.TestAuditXlsxWorkbookAndProjBaselinePriorityAsync);
             await RunAsync("Wave8_Convert_DryRun_And_All5Targets_And_Cap", Wave8Tests.TestConvertDryRunAndAll5TargetsAsync);
             await RunAsync("Wave8_Recipes_List_And_All10_Under2000Bytes", Wave8Tests.TestRecipesListAndAll10Under2000BytesAsync);
+            await RunAsync("Wave8_D1_SubcommandHelpFlags_RouteToSchema", Wave8Tests.TestSubcommandHelpFlagsRouteToSchemaAsync);
+            await RunAsync("Wave8_D2_CanonicalTagParity_And_WildcardAddresses", Wave8Tests.TestCanonicalTagParityAndWildcardAddressesAsync);
             await RunAsync("Wave8_SingleSourceVersion_MatchesCsproj", Wave8Tests.TestSingleSourceVersionMatchesCsprojAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));

@@ -14,6 +14,8 @@ namespace Start.Cli.Commands
         public string Tag { get; set; }
         public string NormalizedTag { get; set; }
         public string StrippedTag { get; set; }
+        public string CanonicalTag { get; set; }
+        public string CanonicalLeafTag { get; set; }
         public string Address { get; set; }
         public string NormalizedAddress { get; set; }
         public string Direction { get; set; }
@@ -123,6 +125,12 @@ namespace Start.Cli.Commands
         private static readonly Regex IecAddressRegex = new Regex(
             @"^%?(P?)([IQM])([XBWDL]?)(\d+(?:\.\d+)?)$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex WildcardAddressRegex = new Regex(
+            @"^%?[IQM][XBWDL]?\*$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex TagSeparatorRegex = new Regex(@"[\s\-\._]+", RegexOptions.Compiled);
 
         private static readonly Regex WhitespaceRegex = new Regex(@"\s+", RegexOptions.Compiled);
 
@@ -362,6 +370,16 @@ namespace Start.Cli.Commands
                     {
                         tSig = stripped;
                     }
+                    else if (!string.IsNullOrEmpty(bSig.CanonicalTag) &&
+                             targetIndex.UniqueCanonicalByTag.TryGetValue(bSig.CanonicalTag, out var canon))
+                    {
+                        tSig = canon;
+                    }
+                    else if (!string.IsNullOrEmpty(bSig.CanonicalLeafTag) &&
+                             targetIndex.UniqueCanonicalLeafByTag.TryGetValue(bSig.CanonicalLeafTag, out var leaf))
+                    {
+                        tSig = leaf;
+                    }
 
                     if (tSig == null)
                     {
@@ -420,9 +438,11 @@ namespace Start.Cli.Commands
                         });
                     }
 
-                    // Address check
+                    // Address check (only flag when BOTH sides declare concrete non-wildcard addresses)
                     if (!string.IsNullOrEmpty(bSig.NormalizedAddress) &&
                         !string.IsNullOrEmpty(tSig.NormalizedAddress) &&
+                        !IsWildcardAddress(bSig.NormalizedAddress) &&
+                        !IsWildcardAddress(tSig.NormalizedAddress) &&
                         !string.Equals(bSig.NormalizedAddress, tSig.NormalizedAddress, StringComparison.Ordinal))
                     {
                         signalHadMismatch = true;
@@ -642,6 +662,28 @@ namespace Start.Cli.Commands
         {
             public Dictionary<string, AuditSignal> PrimaryByTag { get; } = new Dictionary<string, AuditSignal>(StringComparer.OrdinalIgnoreCase);
             public Dictionary<string, AuditSignal> UniqueStrippedByTag { get; } = new Dictionary<string, AuditSignal>(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<string, AuditSignal> UniqueCanonicalByTag { get; } = new Dictionary<string, AuditSignal>(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<string, AuditSignal> UniqueCanonicalLeafByTag { get; } = new Dictionary<string, AuditSignal>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static void RegisterUniqueKey(
+            Dictionary<string, AuditSignal> map,
+            HashSet<string> collisions,
+            string key,
+            AuditSignal sig)
+        {
+            if (string.IsNullOrEmpty(key) || collisions.Contains(key))
+                return;
+
+            if (map.ContainsKey(key))
+            {
+                map.Remove(key);
+                collisions.Add(key);
+            }
+            else
+            {
+                map[key] = sig;
+            }
         }
 
         private static ManifestIndex IndexManifest(
@@ -654,6 +696,8 @@ namespace Start.Cli.Commands
             var index = new ManifestIndex();
             var seenAddresses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var strippedCollisions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var canonicalCollisions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var leafCollisions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             duplicateTagCount = 0;
             duplicateAddressCount = 0;
 
@@ -679,24 +723,11 @@ namespace Start.Cli.Commands
                 }
 
                 index.PrimaryByTag[sig.NormalizedTag] = sig;
+                RegisterUniqueKey(index.UniqueStrippedByTag, strippedCollisions, sig.StrippedTag, sig);
+                RegisterUniqueKey(index.UniqueCanonicalByTag, canonicalCollisions, sig.CanonicalTag, sig);
+                RegisterUniqueKey(index.UniqueCanonicalLeafByTag, leafCollisions, sig.CanonicalLeafTag, sig);
 
-                if (!string.IsNullOrEmpty(sig.StrippedTag))
-                {
-                    if (!strippedCollisions.Contains(sig.StrippedTag))
-                    {
-                        if (index.UniqueStrippedByTag.ContainsKey(sig.StrippedTag))
-                        {
-                            index.UniqueStrippedByTag.Remove(sig.StrippedTag);
-                            strippedCollisions.Add(sig.StrippedTag);
-                        }
-                        else
-                        {
-                            index.UniqueStrippedByTag[sig.StrippedTag] = sig;
-                        }
-                    }
-                }
-
-                if (!string.IsNullOrEmpty(sig.NormalizedAddress))
+                if (!string.IsNullOrEmpty(sig.NormalizedAddress) && !IsWildcardAddress(sig.NormalizedAddress))
                 {
                     if (seenAddresses.TryGetValue(sig.NormalizedAddress, out var firstTag))
                     {
@@ -737,6 +768,14 @@ namespace Start.Cli.Commands
             if (string.IsNullOrEmpty(normalizedTag)) return string.Empty;
             var s = normalizedTag;
 
+            // Strip SCADA provider prefix (e.g. [default]Area1/FIT_101 -> Area1/FIT_101)
+            if (s.StartsWith("[", StringComparison.Ordinal))
+            {
+                var close = s.IndexOf(']');
+                if (close > 0 && close + 1 < s.Length)
+                    s = s.Substring(close + 1);
+            }
+
             // Strip SCADA path hierarchy (e.g. DRIVER1/IO/FIT_101 -> FIT_101)
             var slash = s.LastIndexOfAny(new[] { '/', '\\' });
             if (slash >= 0 && slash + 1 < s.Length)
@@ -752,6 +791,32 @@ namespace Start.Cli.Commands
             }
 
             return s;
+        }
+
+        internal static string CanonicalizeTagKey(string rawTag)
+        {
+            var stripped = StripKnownTagPrefix(NormalizeTag(rawTag));
+            if (string.IsNullOrEmpty(stripped)) return string.Empty;
+            return TagSeparatorRegex.Replace(stripped, "_").Trim('_');
+        }
+
+        internal static string CanonicalizeLeafTagKey(string rawTag)
+        {
+            var s = StripKnownTagPrefix(NormalizeTag(rawTag));
+            if (string.IsNullOrEmpty(s)) return string.Empty;
+
+            // Strip arbitrary PLC/GVL/Program qualifiers (e.g. GVL_CUSTOM.FIT_102, Program:Main.FIT_102 -> FIT_102)
+            var sep = s.LastIndexOfAny(new[] { '.', ':' });
+            if (sep >= 0 && sep + 1 < s.Length)
+                s = s.Substring(sep + 1);
+
+            return TagSeparatorRegex.Replace(s, "_").Trim('_');
+        }
+
+        internal static bool IsWildcardAddress(string address)
+        {
+            if (string.IsNullOrWhiteSpace(address)) return false;
+            return WildcardAddressRegex.IsMatch(address.Trim());
         }
 
         internal static string NormalizeDirection(string raw)
@@ -852,24 +917,30 @@ namespace Start.Cli.Commands
                 case "BYTE":
                 case "SINT":
                 case "USINT":
+                case "INT1":
                 case "INT8":
                 case "UINT8":
                     return "BYTE";
                 case "INT":
+                case "INT2":
                 case "INT16":
                 case "SHORT":
                 case "SIGNED16":
                     return "INT";
                 case "DINT":
+                case "INT4":
                 case "INT32":
                 case "LONG":
                 case "LINT":
+                case "INT8_64":
                 case "INT64":
                 case "SIGNED32":
                     return "DINT";
                 case "REAL":
                 case "LREAL":
                 case "FLOAT":
+                case "FLOAT4":
+                case "FLOAT8":
                 case "FLOAT32":
                 case "FLOAT64":
                 case "DOUBLE":
@@ -1010,6 +1081,8 @@ namespace Start.Cli.Commands
                 Tag = tag.Trim(),
                 NormalizedTag = normTag,
                 StrippedTag = StripKnownTagPrefix(normTag),
+                CanonicalTag = CanonicalizeTagKey(normTag),
+                CanonicalLeafTag = CanonicalizeLeafTagKey(normTag),
                 Address = address.Trim(),
                 NormalizedAddress = NormalizeAddress(address),
                 Direction = direction.Trim(),

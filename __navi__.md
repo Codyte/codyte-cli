@@ -10,10 +10,10 @@ CHANGELOG.md(27; NAV missing)  README.md(42)  SKILL.md(24; NAV missing)
 install.ps1(147)  pack.ps1(96)  test-e2e-sandbox.ps1(85)
 
 ## `src/Start.Cli/` (7 files) → __navi__.md
-Catalog.cs(289)  HubCommands.cs(154)  HubEnvironment.cs(303)  HubTelemetry.cs(345)  LicenseProbe.cs(525)  Program.cs(77)  ProjectProfile.cs(430)
+Catalog.cs(289)  HubCommands.cs(154)  HubEnvironment.cs(303)  HubTelemetry.cs(345)  LicenseProbe.cs(525)  Program.cs(85)  ProjectProfile.cs(430)
 
 ## `src/Start.Cli/Commands/` (17 files) → __navi__.md
-AuditCommand.cs(241)  AuditEngine.cs(1113; 45K)  AuditHtmlReport.cs(245)  AuditXlsxReport.cs(822; 40K)  BenchCommand.cs(643)  ConvertCommand.cs(710; 31K)  DetectCommand.cs(171)  DoctorCommand.cs(309)  HelpCommand.cs(106)  InstallCommand.cs(274)  ProfileCommand.cs(295)  RecipeCommand.cs(232)  SkillsCommand.cs(602)  TraceCommand.cs(447)  TraceRunner.cs(651)  TrialCommand.cs(384)  UpdateCommand.cs(480)
+AuditCommand.cs(241)  AuditEngine.cs(1186; 48K)  AuditHtmlReport.cs(245)  AuditXlsxReport.cs(822; 40K)  BenchCommand.cs(643)  ConvertCommand.cs(710; 31K)  DetectCommand.cs(171)  DoctorCommand.cs(309)  HelpCommand.cs(106)  InstallCommand.cs(274)  ProfileCommand.cs(295)  RecipeCommand.cs(232)  SkillsCommand.cs(602)  TraceCommand.cs(447)  TraceRunner.cs(651)  TrialCommand.cs(384)  UpdateCommand.cs(480)
 
 ## `src/Start.Cli/Kit/` (5 files) → __navi__.md
 CliArgvQuote.cs(78)  CliChangelogEngine.cs(602)  CliDaemon.cs(2214; 87K)  CliOutputGuard.cs(229)  CliTelemetryLog.cs(818; 33K)
@@ -22,4 +22,4 @@ CliArgvQuote.cs(78)  CliChangelogEngine.cs(602)  CliDaemon.cs(2214; 87K)  CliOut
 McpBatchRouter.cs(398)  McpCatalog.cs(352)  McpDaemonPool.cs(617)  McpLauncher.cs(230)  McpResources.cs(493)  McpServer.cs(223)  McpTargetAutoInject.cs(220)  McpTransport.cs(654; 30K)
 
 ## `tests/Start.Cli.Tests/` (3 files) → __navi__.md
-AuditTests.cs(568; 31K)  Program.cs(3151; 189K)  Wave8Tests.cs(426)
+AuditTests.cs(568; 31K)  Program.cs(3153; 189K)  Wave8Tests.cs(577; 36K)

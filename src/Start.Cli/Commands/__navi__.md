@@ -4,8 +4,8 @@
 
 - **AuditCommand.cs** (241 ln)
   <sub>L11:class AuditCommand  L21:.Audit  L203:.BuildLegacyOrchestrationResponse</sub>
-- **AuditEngine.cs** (1113 ln) — 45K
-  <sub>L12:class AuditSignal  L14:.Tag  L15:.NormalizedTag  L16:.StrippedTag  L17:.Address  L18:.NormalizedAddress  L19:.Direction  L20:.NormalizedDirection  L21:.DataType  L22:.NormalizedDataType  L23:.Description  L24:.DeviceId  L25:.Panel  L26:.Sheet  L27:.Terminal  L28:.ScadaPath  L30:.FormatSummary  L40:class LoadedManifest  L42:.FilePath  L43:.FileName  L44:.Discipline  L45:.Project  L46:.Schema  L47:.CliVersion …+78</sub>
+- **AuditEngine.cs** (1186 ln) — 48K
+  <sub>L12:class AuditSignal  L14:.Tag  L15:.NormalizedTag  L16:.StrippedTag  L17:.CanonicalTag  L18:.CanonicalLeafTag  L19:.Address  L20:.NormalizedAddress  L21:.Direction  L22:.NormalizedDirection  L23:.DataType  L24:.NormalizedDataType  L25:.Description  L26:.DeviceId  L27:.Panel  L28:.Sheet  L29:.Terminal  L30:.ScadaPath  L32:.FormatSummary  L42:class LoadedManifest  L44:.FilePath  L45:.FileName  L46:.Discipline  L47:.Project …+84</sub>
 - **AuditHtmlReport.cs** (245 ln)
   <sub>L14:class AuditHtmlReport  L16:.Render  L231:.AppendKpi  L240:.Esc</sub>
 - **AuditXlsxReport.cs** (822 ln) — 40K

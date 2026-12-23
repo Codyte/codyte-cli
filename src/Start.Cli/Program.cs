@@ -13,7 +13,8 @@ namespace Start.Cli
             Console.OutputEncoding = new UTF8Encoding(false);
             var env = HubEnvironment.CreateDefault();
             if (args != null && args.Length > 0 &&
-                string.Equals(args[0].Trim(), "mcp", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[0].Trim(), "mcp", StringComparison.OrdinalIgnoreCase) &&
+                !HubCommands.HasFlag(args, "--help") && !HubCommands.HasFlag(args, "-h"))
             {
                 Console.InputEncoding = new UTF8Encoding(false);
                 return await McpServer.RunStdioAsync(env, Console.In, Console.Out).ConfigureAwait(false);
@@ -34,6 +35,13 @@ namespace Start.Cli
 
             var verb = args[0].Trim().ToLowerInvariant();
             var rest = args.Skip(1).ToArray();
+
+            if (verb != "help" && verb != "--help" && verb != "-h" &&
+                (verb != "proj" || rest.Length == 1) &&
+                (HubCommands.HasFlag(rest, "--help") || HubCommands.HasFlag(rest, "-h")))
+            {
+                return HubCommands.Help(new[] { verb, "--schema" });
+            }
 
             switch (verb)
             {
