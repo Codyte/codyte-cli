@@ -20,13 +20,22 @@ namespace Start.Cli.Commands
 {
     internal static class DoctorCommand
     {
+        private const int LatestCheckTimeoutMs = 1500;
+
         // ------------------------------------------------------------------
         // 6. doctor
         // ------------------------------------------------------------------
         public static CommandOutput Doctor(HubEnvironment env, string[] args)
+            => DoctorWithVersion(env, args, currentHubVersionOverride: null);
+
+        internal static CommandOutput DoctorWithVersion(HubEnvironment env, string[] args, string currentHubVersionOverride)
         {
             var fixMode = HubCommands.HasFlag(args, "--fix");
             var dryRun = HubCommands.HasFlag(args, "--dry-run");
+            var offline = HubCommands.HasFlag(args, "--offline");
+            var currentHubVersion = string.IsNullOrWhiteSpace(currentHubVersionOverride)
+                ? Catalog.HubVersion
+                : currentHubVersionOverride.Trim();
             var filter = HubCommands.FirstPositional(args);
             var targets = string.IsNullOrWhiteSpace(filter) || filter == "--all"
                 ? Catalog.Products
@@ -190,6 +199,13 @@ namespace Start.Cli.Commands
                 s => s.Id,
                 s => hosts.Values.Any(r => File.Exists(Path.Combine(r, s.Id, "SKILL.md"))));
 
+            var hubLatestVersion = offline
+                ? null
+                : Task.Run(() => FetchLatestHubVersionAsync(env)).GetAwaiter().GetResult();
+            var hubUpdateAvailable = IsNewerVersion(currentHubVersion, hubLatestVersion);
+            if (hubUpdateAvailable)
+                next.Add("codyte update --all --apply");
+
             if (!fixMode)
             {
                 return new CommandOutput
@@ -199,12 +215,15 @@ namespace Start.Cli.Commands
                     {
                         ok = true,
                         verb = "doctor",
-                        hubVersion = Catalog.HubVersion,
+                        hubVersion = currentHubVersion,
+                        hubLatestVersion,
+                        hubUpdateAvailable,
                         localBin = env.LocalBinDir,
                         localBinOnPath = binOnPath,
                         clis = checks,
                         companionSkills = skillsPresent,
-                        agentHosts = hosts.Keys.OrderBy(x => x).ToArray()
+                        agentHosts = hosts.Keys.OrderBy(x => x).ToArray(),
+                        next = next.Distinct(StringComparer.Ordinal).ToArray()
                     }
                 };
             }
@@ -259,7 +278,9 @@ namespace Start.Cli.Commands
                     verb = "doctor",
                     fix = true,
                     dryRun,
-                    hubVersion = Catalog.HubVersion,
+                    hubVersion = currentHubVersion,
+                    hubLatestVersion,
+                    hubUpdateAvailable,
                     localBin = env.LocalBinDir,
                     localBinOnPath = binOnPath,
                     pathFixed,
@@ -272,6 +293,132 @@ namespace Start.Cli.Commands
                     next = next.Distinct(StringComparer.Ordinal).ToArray()
                 }
             };
+        }
+
+        internal static async Task<string> FetchLatestHubVersionAsync(HubEnvironment env)
+        {
+            if (env?.Http == null || string.IsNullOrWhiteSpace(env.SiteBaseUrl))
+                return null;
+
+            var latestUrl = env.SiteBaseUrl.TrimEnd('/') + Catalog.HubProduct.LatestPath;
+            try
+            {
+                using (var cts = new CancellationTokenSource(LatestCheckTimeoutMs))
+                {
+                    var requestTask = env.Http.GetAsync(latestUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                    var completed = await Task.WhenAny(requestTask, Task.Delay(LatestCheckTimeoutMs)).ConfigureAwait(false);
+                    if (completed != requestTask)
+                    {
+                        cts.Cancel();
+                        _ = requestTask.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                        return null;
+                    }
+
+                    using (var resp = await requestTask.ConfigureAwait(false))
+                    {
+                        if (!resp.IsSuccessStatusCode)
+                            return null;
+
+                        var readTask = resp.Content.ReadAsStringAsync(cts.Token);
+                        var readDone = await Task.WhenAny(readTask, Task.Delay(LatestCheckTimeoutMs)).ConfigureAwait(false);
+                        if (readDone != readTask)
+                        {
+                            cts.Cancel();
+                            _ = readTask.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                            return null;
+                        }
+
+                        var json = await readTask.ConfigureAwait(false);
+                        if (string.IsNullOrWhiteSpace(json))
+                            return null;
+
+                        using (var doc = JsonDocument.Parse(json))
+                        {
+                            if (doc.RootElement.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.String)
+                            {
+                                var ver = v.GetString()?.Trim();
+                                return string.IsNullOrWhiteSpace(ver) ? null : ver;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // 100% silent fallback when offline, timed out, HTTP error, or malformed JSON
+            }
+
+            return null;
+        }
+
+        internal static bool IsNewerVersion(string currentVersion, string latestVersion)
+        {
+            if (string.IsNullOrWhiteSpace(currentVersion) || string.IsNullOrWhiteSpace(latestVersion))
+                return false;
+
+            if (!TryParseSemVer(currentVersion, out var curNums, out var curPre) ||
+                !TryParseSemVer(latestVersion, out var latNums, out var latPre))
+                return false;
+
+            var len = Math.Max(curNums.Length, latNums.Length);
+            for (var i = 0; i < len; i++)
+            {
+                var c = i < curNums.Length ? curNums[i] : 0;
+                var l = i < latNums.Length ? latNums[i] : 0;
+                if (l > c) return true;
+                if (l < c) return false;
+            }
+
+            var curHasPre = !string.IsNullOrEmpty(curPre);
+            var latHasPre = !string.IsNullOrEmpty(latPre);
+            if (curHasPre && !latHasPre) return true;
+            if (!curHasPre && latHasPre) return false;
+            if (curHasPre && latHasPre)
+                return string.Compare(latPre, curPre, StringComparison.OrdinalIgnoreCase) > 0;
+
+            return false;
+        }
+
+        private static bool TryParseSemVer(string raw, out int[] numbers, out string prerelease)
+        {
+            numbers = null;
+            prerelease = null;
+            if (string.IsNullOrWhiteSpace(raw))
+                return false;
+
+            var s = raw.Trim();
+            if (s.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+                s = s.Substring(1).Trim();
+
+            var plusIdx = s.IndexOf('+');
+            if (plusIdx >= 0)
+                s = s.Substring(0, plusIdx);
+
+            var dashIdx = s.IndexOf('-');
+            string core;
+            if (dashIdx >= 0)
+            {
+                core = s.Substring(0, dashIdx);
+                prerelease = s.Substring(dashIdx + 1).Trim();
+            }
+            else
+            {
+                core = s;
+            }
+
+            if (string.IsNullOrWhiteSpace(core))
+                return false;
+
+            var parts = core.Split('.');
+            var nums = new int[parts.Length];
+            for (var i = 0; i < parts.Length; i++)
+            {
+                if (!int.TryParse(parts[i].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out nums[i]))
+                    return false;
+            }
+
+            numbers = nums;
+            return true;
         }
 
         // ------------------------------------------------------------------
@@ -290,7 +437,7 @@ namespace Start.Cli.Commands
                 : Path.GetFullPath(outOpt);
             var benchCli = HubCommands.GetOption(args, "--bench");
 
-            var doctorOut = Doctor(env, Array.Empty<string>());
+            var doctorOut = Doctor(env, new[] { "--offline" });
             var profileLoad = ProjectProfile.LoadFromDir(workDir);
             var profile = (profileLoad.Found && string.IsNullOrEmpty(profileLoad.ParseError)) ? profileLoad.Profile : null;
             var workerMajor = profile?.WorkerMajor ?? McpServer.ResolveWorkerMajor(env, "tia");

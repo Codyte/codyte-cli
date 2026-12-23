@@ -117,6 +117,7 @@ namespace Start.Cli.Tests
             await RunAsync("Menu_TreeStructure_NonTtyJsonGuard_And_UninstallSafety", TestMenuTreeNonTtyAndUninstallAsync);
             await RunAsync("Install_EnsureUserPath_Idempotent_And_Sandboxed", TestEnsureUserPathIdempotentAndSandboxedAsync);
             await RunAsync("DoctorFix_RepairsMissingAndBrokenShims_DryRun_And_CleanIdempotency", TestDoctorFixRepairsAndIdempotencyAsync);
+            await RunAsync("Doctor_LatestVersionCheck_UpdateAvailable_UpToDate_Offline_And_Error", TestDoctorLatestVersionCheckAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -3517,6 +3518,85 @@ namespace Start.Cli.Tests
                     var r = cleanDoc.RootElement;
                     Assert(!r.GetProperty("pathFixed").GetBoolean(), "clean run pathFixed=false");
                     Assert(r.GetProperty("fixed").GetArrayLength() == 0, "clean run has 0 fixes");
+                }
+            }
+            finally { Cleanup(root); }
+            return Task.CompletedTask;
+        }
+
+        private static Task TestDoctorLatestVersionCheckAsync()
+        {
+            // 1. Direct semver comparison unit checks
+            Assert(DoctorCommand.IsNewerVersion("0.8.0", "0.8.2"), "0.8.0 < 0.8.2 => updateAvailable: true");
+            Assert(!DoctorCommand.IsNewerVersion("0.8.2", "0.8.2"), "0.8.2 == 0.8.2 => updateAvailable: false");
+            Assert(!DoctorCommand.IsNewerVersion("0.8.2", null), "offline null => updateAvailable: false");
+            Assert(!DoctorCommand.IsNewerVersion("0.9.0", "0.8.2"), "0.9.0 > 0.8.2 => updateAvailable: false");
+            Assert(DoctorCommand.IsNewerVersion("0.8.2", "0.10.0"), "numeric segment 10 > 8 => true");
+
+            // 2. Online 0.8.0 < 0.8.2 -> hubUpdateAvailable=true + next hint
+            var hits = 0;
+            var okHandler = new MockHttpHandler(req =>
+            {
+                hits++;
+                if (req.RequestUri.AbsolutePath == "/codyte/latest.json")
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"version\":\"0.8.2\",\"sha256\":\"deadbeef\"}", Encoding.UTF8, "application/json")
+                    };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var env = CreateSandbox(out var root, okHandler);
+            try
+            {
+                var outdatedRes = DoctorCommand.DoctorWithVersion(env, Array.Empty<string>(), "0.8.0");
+                Assert(outdatedRes.ExitCode == 0, "doctor exit 0 when update available");
+                var outdatedJson = HubCommands.Serialize(outdatedRes.Payload);
+                Assert(Encoding.UTF8.GetByteCount(outdatedJson) <= CliOutputGuard.AntigravityMaxBytes, "doctor payload <= 9.5 KB");
+                using (var doc = JsonDocument.Parse(outdatedJson))
+                {
+                    var r = doc.RootElement;
+                    Assert(r.GetProperty("hubVersion").GetString() == "0.8.0", "hubVersion=0.8.0");
+                    Assert(r.GetProperty("hubLatestVersion").GetString() == "0.8.2", "hubLatestVersion=0.8.2");
+                    Assert(r.GetProperty("hubUpdateAvailable").GetBoolean(), "hubUpdateAvailable=true");
+                    Assert(outdatedJson.Contains("codyte update --all --apply"), "next hint includes codyte update --all --apply");
+                }
+
+                // 3. Up-to-date 0.8.2 == 0.8.2 -> hubUpdateAvailable=false, no update next hint
+                var currentRes = DoctorCommand.DoctorWithVersion(env, Array.Empty<string>(), "0.8.2");
+                Assert(currentRes.ExitCode == 0, "doctor exit 0 when up-to-date");
+                var currentJson = HubCommands.Serialize(currentRes.Payload);
+                using (var doc = JsonDocument.Parse(currentJson))
+                {
+                    var r = doc.RootElement;
+                    Assert(r.GetProperty("hubLatestVersion").GetString() == "0.8.2", "hubLatestVersion=0.8.2");
+                    Assert(!r.GetProperty("hubUpdateAvailable").GetBoolean(), "hubUpdateAvailable=false");
+                    Assert(!currentJson.Contains("codyte update --all --apply"), "up-to-date omits update hint");
+                }
+
+                // 4. --offline skips HTTP completely and returns hubLatestVersion=null, hubUpdateAvailable=false
+                var hitsBeforeOffline = hits;
+                var offlineRes = DoctorCommand.DoctorWithVersion(env, new[] { "--offline" }, "0.8.0");
+                Assert(offlineRes.ExitCode == 0, "doctor --offline exit 0");
+                Assert(hits == hitsBeforeOffline, "doctor --offline makes 0 HTTP requests");
+                var offlineJson = HubCommands.Serialize(offlineRes.Payload);
+                using (var doc = JsonDocument.Parse(offlineJson))
+                {
+                    var r = doc.RootElement;
+                    Assert(r.GetProperty("hubLatestVersion").ValueKind == JsonValueKind.Null, "offline hubLatestVersion=null");
+                    Assert(!r.GetProperty("hubUpdateAvailable").GetBoolean(), "offline hubUpdateAvailable=false");
+                }
+
+                // 5. Silent fallback when server errors (500)
+                var errHandler = new MockHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+                env.Http = new HttpClient(errHandler);
+                var errRes = DoctorCommand.DoctorWithVersion(env, Array.Empty<string>(), "0.8.0");
+                Assert(errRes.ExitCode == 0, "doctor HTTP 500 fallback exits 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(errRes.Payload)))
+                {
+                    var r = doc.RootElement;
+                    Assert(r.GetProperty("hubLatestVersion").ValueKind == JsonValueKind.Null, "error hubLatestVersion=null");
+                    Assert(!r.GetProperty("hubUpdateAvailable").GetBoolean(), "error hubUpdateAvailable=false");
                 }
             }
             finally { Cleanup(root); }
