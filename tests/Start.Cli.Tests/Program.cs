@@ -3362,19 +3362,19 @@ namespace Start.Cli.Tests
             var userWrites = 0;
 
             var added1 = InstallCommand.EnsureUserPath(
-                @"C:\Users\Demo\.local\bin",
+                @"C:\Users\<demo>\.local\bin",
                 getUserPath: () => mockUserPath,
                 setUserPath: v => { mockUserPath = v; userWrites++; },
                 getProcessPath: () => mockProcPath,
                 setProcessPath: v => mockProcPath = v);
 
             Assert(added1, "first EnsureUserPath call adds to empty User PATH");
-            Assert(userWrites == 1 && mockUserPath == @"C:\Users\Demo\.local\bin", "User PATH set cleanly");
-            Assert(mockProcPath.Contains(@"C:\Users\Demo\.local\bin"), "process PATH also updated");
+            Assert(userWrites == 1 && mockUserPath == @"C:\Users\<demo>\.local\bin", "User PATH set cleanly");
+            Assert(mockProcPath.Contains(@"C:\Users\<demo>\.local\bin"), "process PATH also updated");
 
             // Idempotent with trailing slash + different case
             var added2 = InstallCommand.EnsureUserPath(
-                @"c:\users\demo\.local\bin\",
+                @"c:\users\<demo>\.local\bin\",
                 getUserPath: () => mockUserPath,
                 setUserPath: v => { mockUserPath = v; userWrites++; },
                 getProcessPath: () => mockProcPath,
@@ -3385,13 +3385,13 @@ namespace Start.Cli.Tests
             // Appends cleanly to existing User PATH
             mockUserPath = @"C:\Tools\Bin;";
             var added3 = InstallCommand.EnsureUserPath(
-                @"C:\Users\Demo\.local\bin",
+                @"C:\Users\<demo>\.local\bin",
                 getUserPath: () => mockUserPath,
                 setUserPath: v => { mockUserPath = v; userWrites++; },
                 getProcessPath: () => mockProcPath,
                 setProcessPath: v => mockProcPath = v);
 
-            Assert(added3 && mockUserPath == @"C:\Tools\Bin;C:\Users\Demo\.local\bin", "EnsureUserPath appends without double semicolon");
+            Assert(added3 && mockUserPath == @"C:\Tools\Bin;C:\Users\<demo>\.local\bin", "EnsureUserPath appends without double semicolon");
 
             // 2. Integration with InstallAsync --apply via mockable EnsureUserPath delegate
             var zipBytes = MakeZip(("proj.py", "print('{}')"), ("SKILL.md", "# Proj\n"));

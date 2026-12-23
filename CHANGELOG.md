@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.2 - 2026-12-23
+- **Environment self-repair (`codyte doctor --fix [--dry-run]`):** Idempotently ensures `LocalBinDir` is present in User `PATH`, detects missing or broken `.cmd` shims (`HasRunnableTarget`, `IsShimBroken`) for installed CLIs and recreates them, and emits actionable `codyte trial` / `codyte skills install` next steps (`--dry-run` previews repairs without modifying disk or registry).
+- **Menu integration (`codyte menu`):** Added root menu option `Reparar ambiente (doctor --fix: PATH + shims)`.
+- **Distribution manifests:** Added Winget singleton manifest (`docs/distribution/winget/StartAutomacao.Codyte.yaml`) and MCP Registry manifest (`docs/distribution/mcp-registry.json`).
+
 ## 0.8.1 - 2026-12-23
 - **Interactive tree menu (`codyte menu`):** Pure `Console.ReadKey` arrow-key + single-digit TUI (zero external NuGet deps; works in CMD, PowerShell 5.1, PowerShell 7, and Windows Terminal) with root tree and submenus for detecting suites, installing CLIs (all 10 CLIs + "Instalar todos"), updating all CLIs, uninstalling installed CLIs with `S/N` confirmation, managing AI skills, and running `codyte doctor`. Strict non-TTY / `--json` guard returns structured JSON (`interactive_tty_required`, exit code `2`) without blocking.
 - **Idempotent User PATH ensure in `codyte install`:** `codyte install ... --apply` ensures `LocalBinDir` is present in `HKCU\Environment\Path` (`EnvironmentVariableTarget.User`) and current process `PATH` without duplicates, safely bypassed when using custom sandbox directories.
