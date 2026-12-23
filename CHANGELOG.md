@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0 - 2026-12-23
+- **9 commercial CLIs in hub catalog (`Ignition-CLI` & `TwinCAT-CLI`):** Added `ignition` (`Ignition-CLI`) and `twincat` (`TwinCAT-CLI`) to the hub catalog, install/trial/bench/help commands, and MCP single-target auto-injection (`McpTargetAutoInject.cs`).
+- **Suite detection (`codyte detect`):** Added Inductive Automation Ignition and Beckhoff TwinCAT 3 environment detection.
+- **Cross-discipline `codyte audit` expansion:** Added TwinCAT baseline priority and Ignition SCADA comparison support across `io-manifest/v1` audits.
+
 ## 0.6.0 - 2026-12-22
 - **Cross-discipline `codyte audit` (`io-manifest/v1`):** Added multi-manifest cross-discipline auditing with `--baseline`, `--compare`, `--dir`, `--strict`, and `--out`, enforcing 7 validation rules and generating offline zero-CDN FAT HTML5 reports via `--html`.
 - **Host-aware MCP `cli_batch` & truncator fixes:** Defaulted MCP `cli_batch` `maxBytes` to `9,000 B` on Antigravity, fixed truncator accounting so `shownBytes <= totalBytes` holds strictly, and bypassed the daemon pipe for shim-only verbs (`init`, `update`, `daemon`).

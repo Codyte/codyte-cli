@@ -1,6 +1,6 @@
 param(
     [string]$OutDir = '',
-    [string]$Version = '0.6.0',
+    [string]$Version = '0.7.0',
     [switch]$SelfContained,
     [string]$SigningHelperPath = '',
     [switch]$SkipSigning

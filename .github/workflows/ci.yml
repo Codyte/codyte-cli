@@ -36,7 +36,7 @@ jobs:
         shell: pwsh
         run: |
           $outDir = Join-Path $env:RUNNER_TEMP 'codyte-ci-pack'
-          pwsh -NoProfile -File scripts/pack.ps1 -OutDir $outDir -Version '0.6.0'
+          pwsh -NoProfile -File scripts/pack.ps1 -OutDir $outDir -Version '0.7.0'
 
       - name: Scan tracked files for internal paths and secrets
         shell: pwsh
