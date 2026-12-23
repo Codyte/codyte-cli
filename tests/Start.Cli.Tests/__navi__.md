@@ -1,6 +1,6 @@
-# __navi__ · `codyte-cli/tests/Start.Cli.Tests/` — 3 files → code symbols / text NAV ranges
+# __navi__ · `tests/Start.Cli.Tests/` — 3 files → code symbols / text NAV ranges
 <!-- navindex · 2026-12-23 · DO NOT EDIT BY HAND; regen via navindex skill · https://github.com/Codyte/navindex -->
-↑ repo tree: [`../../../__navi__.md`](../../../__navi__.md)
+↑ repo tree: [`../../__navi__.md`](../../__navi__.md)
 
 - **AuditTests.cs** (568 ln) — 31K
   <sub>L14:class AuditTests  L16:.Assert  L21:.CreateTempDir  L28:.SafeDelete  L33:.MakeSandboxEnv  L57:.TestBareModeBackwardCompatAsync  L90:.TestMultiManifestAll7RulesAndEnvelopeUnwrapAsync  L210:.TestStrictModeAndCommaCompareAsync  L273:.TestDirAutoDiscoveryAsync  L317:.TestHtmlOfflineReportZeroCdnAndXssEscapingAsync  L377:.TestDryRunDoesNotWriteFilesAsync  L409:.TestInlineCapStrictlyUnder9000BytesAsync  L474:.TestTwincatBaselinePriorityAndIgnitionAuditAsync</sub>

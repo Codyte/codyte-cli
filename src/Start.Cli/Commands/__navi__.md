@@ -1,6 +1,6 @@
-# __navi__ · `codyte-cli/src/Start.Cli/Commands/` — 18 files → code symbols / text NAV ranges
+# __navi__ · `src/Start.Cli/Commands/` — 18 files → code symbols / text NAV ranges
 <!-- navindex · 2026-12-23 · DO NOT EDIT BY HAND; regen via navindex skill · https://github.com/Codyte/navindex -->
-↑ repo tree: [`../../../../__navi__.md`](../../../../__navi__.md)
+↑ repo tree: [`../../../__navi__.md`](../../../__navi__.md)
 
 - **AuditCommand.cs** (241 ln)
   <sub>L11:class AuditCommand  L21:.Audit  L203:.BuildLegacyOrchestrationResponse</sub>
