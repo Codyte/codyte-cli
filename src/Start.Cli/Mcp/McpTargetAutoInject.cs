@@ -33,14 +33,17 @@ namespace Start.Cli.Mcp
                 ["elipse"]  = ("--file",    new[] { ".e3", ".dom", ".prj" }),
                 ["revit"]   = ("--file",    new[] { ".rvt", ".rfa", ".rte", ".ifc" }),
                 ["solid"]   = ("--file",    new[] { ".sldasm", ".sldprt", ".slddrw" }),
-                ["codesys"] = ("--project", new[] { ".project" })
+                ["codesys"]  = ("--project", new[] { ".project" }),
+                ["ignition"] = ("--file",    new[] { ".gwbk" }),
+                ["twincat"]  = ("--project", new[] { ".tsproj", ".plcproj" })
             };
 
         private static readonly HashSet<string> AllTargetExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             ".ap20", ".ap21", ".ap19", ".al21", ".dwg", ".dxf", ".e3",
             ".dom", ".prj", ".rvt", ".rfa", ".rte", ".ifc", ".elk",
-            ".edb", ".zw1", ".sldasm", ".sldprt", ".slddrw", ".project"
+            ".edb", ".zw1", ".sldasm", ".sldprt", ".slddrw", ".project",
+            ".gwbk", ".tsproj", ".plcproj"
         };
 
         public static AutoInjectResult Resolve(

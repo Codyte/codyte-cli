@@ -46,6 +46,7 @@ namespace Start.Cli.Tests
                 UserProfileDir = Path.Combine(root, "user"),
                 ScratchDir = Path.Combine(root, "scratch"),
                 ProgramFilesRoots = new[] { Path.Combine(root, "pf") },
+                PathExists = _ => false,
                 RegistryKeyExists = _ => false,
                 GetEnv = k => envVars.TryGetValue(k, out var v) ? v : null,
                 OpenBrowser = _ => { },
@@ -69,9 +70,12 @@ namespace Start.Cli.Tests
                     Assert(r.GetProperty("verb").GetString() == "audit", "verb=audit");
                     Assert(r.GetProperty("contract").GetString() == "io-manifest/v1", "contract=io-manifest/v1");
                     var discs = r.GetProperty("disciplines").EnumerateArray().Select(d => d.GetProperty("id").GetString()).ToList();
-                    foreach (var req in new[] { "proj", "cad", "tia", "codesys", "elipse", "eplan" })
+                    foreach (var req in new[] { "proj", "cad", "tia", "codesys", "twincat", "elipse", "ignition", "eplan" })
                         Assert(discs.Contains(req), "bare disciplines contains " + req);
-                    Assert(r.GetProperty("next").GetArrayLength() >= 5, "bare next hints present");
+                    var nextList = r.GetProperty("next").EnumerateArray().Select(n => n.GetString()).ToList();
+                    Assert(nextList.Count >= 7, "bare next hints present");
+                    Assert(nextList.Contains("twincat io-manifest --out twincat.io.json"), "bare next includes twincat hint");
+                    Assert(nextList.Contains("ignition io-audit --manifest io.json --path ./project"), "bare next includes ignition hint");
                 }
 
                 // Nominal nonexistent --manifest alone preserves legacy orchestration behavior
@@ -461,6 +465,87 @@ namespace Start.Cli.Tests
                 {
                     Assert(!fullDoc.RootElement.GetProperty("truncated").GetBoolean(), "--out file truncated=false");
                     Assert(fullDoc.RootElement.GetProperty("findings").GetArrayLength() == 200, "--out file contains all 200 findings");
+                }
+            }
+            finally { SafeDelete(root); }
+            return Task.CompletedTask;
+        }
+
+        public static Task TestTwincatBaselinePriorityAndIgnitionAuditAsync()
+        {
+            var root = CreateTempDir("twincat-ignition");
+            try
+            {
+                var env = MakeSandboxEnv(root);
+
+                // Omit source.cli on twincat & ignition to verify both filename inference and BaselinePriority
+                File.WriteAllText(Path.Combine(root, "twincat-plc.io-manifest.json"), JsonSerializer.Serialize(new
+                {
+                    schema = "io-manifest/v1",
+                    project = "TC3_LINE1",
+                    signals = new object[]
+                    {
+                        new { tag = "GVL_IO.FIT_101", address = "%IX0.0", direction = "DI", dataType = "BOOL" },
+                        new { tag = "GVL_IO.PUMP_01", address = "%QX0.1", direction = "DO", dataType = "BOOL" }
+                    }
+                }), new UTF8Encoding(false));
+
+                File.WriteAllText(Path.Combine(root, "eplan.io-manifest.json"), JsonSerializer.Serialize(new
+                {
+                    schema = "io-manifest/v1",
+                    source = new { cli = "eplan", project = "PANEL_1" },
+                    signals = new object[]
+                    {
+                        new { tag = "FIT_101", address = "I0.0", direction = "DI", dataType = "BOOL" },
+                        new { tag = "PUMP_01", address = "Q0.1", direction = "DO", dataType = "BOOL" }
+                    }
+                }), new UTF8Encoding(false));
+
+                File.WriteAllText(Path.Combine(root, "ignition-scada.io-manifest.json"), JsonSerializer.Serialize(new
+                {
+                    schema = "io-manifest/v1",
+                    project = "IGN_SCADA",
+                    signals = new object[]
+                    {
+                        new { tag = "[default]Plant/FIT_101", scadaPath = "[default]Plant/FIT_101", direction = "IN", dataType = "Boolean" },
+                        new { tag = "[default]Plant/PUMP_01", scadaPath = "[default]Plant/PUMP_01", direction = "OUT", dataType = "Boolean" }
+                    }
+                }), new UTF8Encoding(false));
+
+                // 1. Without tia/codesys, twincat must beat eplan and ignition as default PLC baseline
+                var res1 = HubCommands.Audit(env, new[] { "--dir", root, "--strict" });
+                Assert(res1.ExitCode == 0, "twincat baseline audit exit 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(res1.Payload)))
+                {
+                    var sum = doc.RootElement.GetProperty("summary");
+                    Assert(sum.GetProperty("baselineDiscipline").GetString() == "twincat",
+                        "expected twincat baseline ahead of eplan/ignition, got " + sum.GetProperty("baselineDiscipline").GetString());
+                    Assert(sum.GetProperty("disciplinesCompared").GetInt32() == 2, "compared eplan + ignition");
+                    Assert(sum.GetProperty("overallMatchPct").GetDouble() == 100.0, "100% match across eplan + ignition");
+                    var discNames = doc.RootElement.GetProperty("disciplines").EnumerateArray()
+                        .Select(d => d.GetProperty("discipline").GetString()).ToList();
+                    Assert(discNames.Contains("eplan") && discNames.Contains("ignition"), "disciplines contain eplan and ignition");
+                }
+
+                // 2. Adding codesys must outrank twincat (tia > codesys > twincat > eplan)
+                File.WriteAllText(Path.Combine(root, "codesys.io-manifest.json"), JsonSerializer.Serialize(new
+                {
+                    schema = "io-manifest/v1",
+                    source = new { cli = "codesys", project = "CS_LINE1" },
+                    signals = new object[]
+                    {
+                        new { tag = "FIT_101", address = "%IX0.0", direction = "DI", dataType = "BOOL" },
+                        new { tag = "PUMP_01", address = "%QX0.1", direction = "DO", dataType = "BOOL" }
+                    }
+                }), new UTF8Encoding(false));
+
+                var res2 = HubCommands.Audit(env, new[] { "--dir", root, "--strict" });
+                Assert(res2.ExitCode == 0, "codesys > twincat audit exit 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(res2.Payload)))
+                {
+                    var sum = doc.RootElement.GetProperty("summary");
+                    Assert(sum.GetProperty("baselineDiscipline").GetString() == "codesys", "codesys outranks twincat");
+                    Assert(sum.GetProperty("disciplinesCompared").GetInt32() == 3, "compared twincat + eplan + ignition");
                 }
             }
             finally { SafeDelete(root); }

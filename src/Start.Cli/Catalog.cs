@@ -21,6 +21,8 @@ namespace Start.Cli
         public string[] ProjectExtensions { get; set; }
         public string[] SkillAliases { get; set; }
         public string[] SuiteProgramHints { get; set; }
+        public string[] SuitePathHints { get; set; }
+        public string[] SuiteEnvDirHints { get; set; }
         public string[] SuiteRegistryHints { get; set; }
         public string SuiteDisplayName { get; set; }
     }
@@ -154,6 +156,42 @@ namespace Start.Cli
                 SuiteDisplayName = "EPLAN Electric P8 / Pro Panel",
                 SuiteProgramHints = new[] { @"EPLAN\Platform", @"EPLAN\Electric P8", @"EPLAN\Pro Panel" },
                 SuiteRegistryHints = new[] { @"SOFTWARE\EPLAN\Eplan W3" }
+            },
+            new ProductSpec
+            {
+                Id = "ignition", Name = "Ignition-CLI", Command = "ignition", Slug = "ignition-cli",
+                InstallFolder = "ignition-cli", LicFileName = "ignition.lic", Commercial = true,
+                LatestPath = "/ignition-cli/latest.json", PackagePath = "/ignition-cli/pacote.zip",
+                EnvHomeVar = "IGNITION_CLI_HOME", BootVerb = "env",
+                ProjectExtensions = new[] { "gwbk", "proj" },
+                SkillAliases = new[] { "ignition", "ignition-cli" },
+                SuiteDisplayName = "Inductive Automation Ignition",
+                SuiteProgramHints = new[] { @"Inductive Automation\Ignition" },
+                SuiteRegistryHints = new[]
+                {
+                    @"SOFTWARE\Inductive Automation\Ignition",
+                    @"SYSTEM\CurrentControlSet\Services\Ignition"
+                }
+            },
+            new ProductSpec
+            {
+                Id = "twincat", Name = "TwinCAT-CLI", Command = "twincat", Slug = "twincat-cli",
+                InstallFolder = "twincat-cli", LicFileName = "twincat.lic", Commercial = true,
+                LatestPath = "/twincat-cli/latest.json", PackagePath = "/twincat-cli/pacote.zip",
+                EnvHomeVar = "TWINCAT_CLI_HOME", BootVerb = "env",
+                ProjectExtensions = new[] { "tsproj", "plcproj", "tcpou", "tcgvl", "tcdut", "xti" },
+                SkillAliases = new[] { "twincat", "twincat-cli" },
+                SuiteDisplayName = "Beckhoff TwinCAT 3",
+                SuiteProgramHints = new[] { @"Beckhoff\TwinCAT", @"Beckhoff\TcXaeShell" },
+                SuitePathHints = new[] { @"C:\TwinCAT\3.1" },
+                SuiteEnvDirHints = new[] { "TWINCAT3DIR" },
+                SuiteRegistryHints = new[]
+                {
+                    @"SOFTWARE\Beckhoff\TwinCAT3",
+                    @"SOFTWARE\WOW6432Node\Beckhoff\TwinCAT3",
+                    @"SOFTWARE\Beckhoff\TcXaeShell",
+                    @"SOFTWARE\WOW6432Node\Beckhoff\TcXaeShell"
+                }
             },
             new ProductSpec
             {

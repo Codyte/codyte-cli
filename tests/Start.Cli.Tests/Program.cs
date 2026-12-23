@@ -87,6 +87,7 @@ namespace Start.Cli.Tests
             await RunAsync("A6_TraceCapabilities_WinccClassic_ApprovedSources_And_BenchParity", TestA6TraceCapabilitiesAndBenchParityAsync);
             await RunAsync("A1_ProjCmd_PreservesNonZeroExitCodes", TestProjCmdExitCodePropagationAsync);
             await RunAsync("Eplan_CatalogEntry_Detection_Audit_And_DryRunVerbs", TestEplanCatalogAndDetectionAsync);
+            await RunAsync("Ignition_And_TwinCAT_CatalogEntry_Detection_And_DryRunVerbs", TestIgnitionAndTwincatCatalogAndDetectionAsync);
             await RunAsync("SelfUpdate_LockedExe_RenamesAsideAndInstallsNewExe", TestSelfUpdateLockedExeRenameAsideAsync);
             await RunAsync("Mcp_CliBatch_AutoDaemon_DefaultOnDuplicate_And_OptOut", TestMcpCliBatchAutoDaemonAsync);
             await RunAsync("Mcp_CliBatch_CrossCliParallel_PreservesIndices", TestMcpCliBatchCrossCliParallelAndOrderAsync);
@@ -104,6 +105,7 @@ namespace Start.Cli.Tests
             await RunAsync("Audit_HtmlOfflineReport_ZeroCdn_And_XssEscaping", AuditTests.TestHtmlOfflineReportZeroCdnAndXssEscapingAsync);
             await RunAsync("Audit_DryRun_DoesNotWriteFiles", AuditTests.TestDryRunDoesNotWriteFilesAsync);
             await RunAsync("Audit_InlineOutputCap_StrictlyUnder9000Bytes", AuditTests.TestInlineCapStrictlyUnder9000BytesAsync);
+            await RunAsync("Audit_TwinCAT_BaselinePriority_And_Ignition_Discovery", AuditTests.TestTwincatBaselinePriorityAndIgnitionAuditAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -144,6 +146,7 @@ namespace Start.Cli.Tests
                 UserProfileDir = Path.Combine(localRoot, "profile"),
                 ScratchDir = Path.Combine(localRoot, "scratch"),
                 ProgramFilesRoots = new[] { Path.Combine(localRoot, "pf") },
+                PathExists = _ => false,
                 RegistryKeyExists = _ => false,
                 GetEnv = k => k == "PATH" ? Path.Combine(localRoot, "bin") : null,
                 Http = handler != null ? new HttpClient(handler) : new HttpClient(),
@@ -2078,6 +2081,101 @@ namespace Start.Cli.Tests
                 Assert(trial.ExitCode == 0 && HubCommands.Serialize(trial.Payload).Contains("/eplan-cli/cli-trial"), "trial dry-run accepts eplan");
                 var lic = await HubCommands.LicenseAsync(envReg, new[] { "eplan", "--pickup", "START-AB12-CD34" });
                 Assert(lic.ExitCode == 0 && HubCommands.Serialize(lic.Payload).Contains("/eplan-cli/cli-trial/pickup"), "license dry-run accepts eplan");
+            }
+            finally { Cleanup(rootReg); }
+        }
+
+        private static async Task TestIgnitionAndTwincatCatalogAndDetectionAsync()
+        {
+            // 1. Catalog entries: ignition & twincat
+            var ign = Catalog.FindProduct("ignition");
+            var ignSlug = Catalog.FindProduct("ignition-cli");
+            Assert(ign != null && ignSlug == ign, "ignition and ignition-cli resolve to same ProductSpec");
+            Assert(ign.Name == "Ignition-CLI" && ign.Command == "ignition" && ign.Slug == "ignition-cli", "ignition identity matches");
+            Assert(ign.Commercial && ign.LicFileName == "ignition.lic", "ignition commercial with ignition.lic");
+            Assert(ign.LatestPath == "/ignition-cli/latest.json" && ign.PackagePath == "/ignition-cli/pacote.zip", "ignition endpoints match");
+            Assert(ign.EnvHomeVar == "IGNITION_CLI_HOME", "IGNITION_CLI_HOME set");
+            Assert(Array.IndexOf(ign.SkillAliases, "ignition") >= 0 && Array.IndexOf(ign.SkillAliases, "ignition-cli") >= 0, "ignition skill aliases set");
+
+            var tc = Catalog.FindProduct("twincat");
+            var tcSlug = Catalog.FindProduct("twincat-cli");
+            Assert(tc != null && tcSlug == tc, "twincat and twincat-cli resolve to same ProductSpec");
+            Assert(tc.Name == "TwinCAT-CLI" && tc.Command == "twincat" && tc.Slug == "twincat-cli", "twincat identity matches");
+            Assert(tc.Commercial && tc.LicFileName == "twincat.lic", "twincat commercial with twincat.lic");
+            Assert(tc.LatestPath == "/twincat-cli/latest.json" && tc.PackagePath == "/twincat-cli/pacote.zip", "twincat endpoints match");
+            Assert(tc.EnvHomeVar == "TWINCAT_CLI_HOME", "TWINCAT_CLI_HOME set");
+            Assert(Array.IndexOf(tc.SkillAliases, "twincat") >= 0 && Array.IndexOf(tc.SkillAliases, "twincat-cli") >= 0, "twincat skill aliases set");
+
+            bool IsSuiteDetected(string detectJson, string id)
+            {
+                using (var doc = JsonDocument.Parse(detectJson))
+                {
+                    foreach (var s in doc.RootElement.GetProperty("suites").EnumerateArray())
+                    {
+                        if (s.GetProperty("id").GetString() == id)
+                            return s.GetProperty("detected").GetBoolean();
+                    }
+                }
+                throw new InvalidOperationException("Suite id not found in detect output: " + id);
+            }
+
+            // 2. Empty sandbox: neither suite detected & detect stays <= 9.5 KB
+            var envEmpty = CreateSandbox(out var rootEmpty);
+            try
+            {
+                var emptyRes = HubCommands.Detect(envEmpty);
+                Assert(emptyRes.ExitCode == 0, "empty detect exit 0");
+                var emptyJson = HubCommands.Serialize(emptyRes.Payload);
+                var emptyBytes = Encoding.UTF8.GetByteCount(emptyJson);
+                Assert(emptyBytes <= CliOutputGuard.AntigravityMaxBytes, "detect <= 9500 B with 9 suites, got " + emptyBytes);
+                Assert(!IsSuiteDetected(emptyJson, "ignition"), "ignition not detected in empty sandbox");
+                Assert(!IsSuiteDetected(emptyJson, "twincat"), "twincat not detected in empty sandbox");
+            }
+            finally { Cleanup(rootEmpty); }
+
+            // 3. Ignition via Program Files (Inductive Automation\Ignition) + TwinCAT via C:\TwinCAT\3.1
+            var envFs = CreateSandbox(out var rootFs);
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(rootFs, "pf", "Inductive Automation", "Ignition"));
+                envFs.PathExists = p => string.Equals(p, @"C:\TwinCAT\3.1", StringComparison.OrdinalIgnoreCase);
+
+                var res = HubCommands.Detect(envFs);
+                Assert(res.ExitCode == 0, "fs detect exit 0");
+                var json = HubCommands.Serialize(res.Payload);
+                Assert(IsSuiteDetected(json, "ignition"), "Ignition detected via Program Files hint");
+                Assert(IsSuiteDetected(json, "twincat"), "TwinCAT 3 detected via C:\\TwinCAT\\3.1 path hint");
+            }
+            finally { Cleanup(rootFs); }
+
+            // 4. TwinCAT via TcXaeShell registry + Ignition via Windows service registry
+            var envReg = CreateSandbox(out var rootReg);
+            try
+            {
+                envReg.RegistryKeyExists = k =>
+                    string.Equals(k, @"SOFTWARE\WOW6432Node\Beckhoff\TcXaeShell", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(k, @"SYSTEM\CurrentControlSet\Services\Ignition", StringComparison.OrdinalIgnoreCase);
+
+                var res = HubCommands.Detect(envReg);
+                Assert(res.ExitCode == 0, "reg detect exit 0");
+                var json = HubCommands.Serialize(res.Payload);
+                Assert(IsSuiteDetected(json, "ignition"), "Ignition detected via Registry hint");
+                Assert(IsSuiteDetected(json, "twincat"), "TwinCAT 3 detected via TcXaeShell Registry hint");
+
+                // 5. Dry-run install / trial / license accept ignition & twincat
+                var instIgn = await HubCommands.InstallAsync(envReg, new[] { "ignition" });
+                Assert(instIgn.ExitCode == 0 && HubCommands.Serialize(instIgn.Payload).Contains("/ignition-cli/latest.json"), "install dry-run accepts ignition");
+                var trialIgn = await HubCommands.TrialAsync(envReg, new[] { "ignition", "--dry-run" });
+                Assert(trialIgn.ExitCode == 0 && HubCommands.Serialize(trialIgn.Payload).Contains("/ignition-cli/cli-trial"), "trial dry-run accepts ignition");
+                var licIgn = await HubCommands.LicenseAsync(envReg, new[] { "ignition", "--pickup", "START-AB12-CD34" });
+                Assert(licIgn.ExitCode == 0 && HubCommands.Serialize(licIgn.Payload).Contains("/ignition-cli/cli-trial/pickup"), "license dry-run accepts ignition");
+
+                var instTc = await HubCommands.InstallAsync(envReg, new[] { "twincat" });
+                Assert(instTc.ExitCode == 0 && HubCommands.Serialize(instTc.Payload).Contains("/twincat-cli/latest.json"), "install dry-run accepts twincat");
+                var trialTc = await HubCommands.TrialAsync(envReg, new[] { "twincat", "--dry-run" });
+                Assert(trialTc.ExitCode == 0 && HubCommands.Serialize(trialTc.Payload).Contains("/twincat-cli/cli-trial"), "trial dry-run accepts twincat");
+                var licTc = await HubCommands.LicenseAsync(envReg, new[] { "twincat", "--pickup", "START-AB12-CD34" });
+                Assert(licTc.ExitCode == 0 && HubCommands.Serialize(licTc.Payload).Contains("/twincat-cli/cli-trial/pickup"), "license dry-run accepts twincat");
             }
             finally { Cleanup(rootReg); }
         }

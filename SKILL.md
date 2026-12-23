@@ -1,6 +1,6 @@
 ---
 name: codyte
-description: Drive the free Codyte CLI Hub (`codyte`) by START Automacao to detect engineering suites, install/update/license START CLIs (`cad`, `tia`, `revit`, `solid`, `codesys`, `elipse`, `eplan`), run free `Proj-CLI` document indexing, and install/sync high-ROI AI agent skills (`onecall`, `navindex`, `handoff`).
+description: Drive the free Codyte CLI Hub (`codyte`) by START Automacao to detect engineering suites, install/update/license START CLIs (`cad`, `tia`, `revit`, `solid`, `codesys`, `elipse`, `eplan`, `ignition`, `twincat`), run free `Proj-CLI` document indexing, and install/sync high-ROI AI agent skills (`onecall`, `navindex`, `handoff`).
 ---
 
 # Codyte CLI (`codyte`)
@@ -13,10 +13,10 @@ Every mutating verb defaults to **dry-run** (`--apply` required to write/install
 - `codyte skills info` — Show empirical ROI proof (837 sessions, `−31.8%` to `−46.9%` tokens, `−9×` overflows, `0%` file:line hallucination).
 - `codyte skills install --apply` — Non-destructively install `onecall`, `navindex`, and `handoff` across detected agent hosts.
 - `codyte skills sync --apply` — Wire installed START CLI `SKILL.md` files into detected agent hosts.
-- `codyte install <cad|tia|revit|solid|codesys|elipse|eplan|proj|all> --apply` — SHA-256 verified user-space install.
+- `codyte install <cad|tia|revit|solid|codesys|elipse|eplan|ignition|twincat|proj|all> --apply` — SHA-256 verified user-space install.
 - `codyte trial <cli> --email <addr>` — Turnstile-protected 14-day trial (RFC 8252 loopback or `START-XXXX-XXXX` pickup fallback).
 - `codyte license <cli> (--file <path> | --pickup <code>) --apply` — Activate `.lic` locally or via one-time pickup code.
 - `codyte proj <args...>` — Forward PDF/Excel/DOCX/DWG/.zip indexing & `io-audit` commands to `Proj-CLI`.
-- `codyte audit [--baseline <file>] [--compare <f1,f2>] [--dir <folder>] [--html <report.html>] [--out <audit.json>] [--strict] [--dry-run]` — Cross-discipline `io-manifest/v1` auditor across TIA/CODESYS/EPLAN/Elipse/CAD/Revit/Proj with zero-CDN offline FAT HTML report (bare `codyte audit` lists installed disciplines).
+- `codyte audit [--baseline <file>] [--compare <f1,f2>] [--dir <folder>] [--html <report.html>] [--out <audit.json>] [--strict] [--dry-run]` — Cross-discipline `io-manifest/v1` auditor across TIA/CODESYS/TwinCAT/EPLAN/Elipse/Ignition/CAD/Revit/Proj with zero-CDN offline FAT HTML report (bare `codyte audit` lists installed disciplines).
 - `codyte doctor [cli|--all]` — Single-call health diagnostic.
 - `codyte help --json` / `codyte help <verb> --schema` — Machine-readable verb catalog & schemas (`< 2 KB`).

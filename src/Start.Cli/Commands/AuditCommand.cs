@@ -187,7 +187,7 @@ namespace Start.Cli.Commands
         private static CommandOutput BuildLegacyOrchestrationResponse(HubEnvironment env, string manifest)
         {
             var installed = Catalog.Products
-                .Where(p => p.Id == "proj" || p.Id == "cad" || p.Id == "tia" || p.Id == "codesys" || p.Id == "elipse" || p.Id == "eplan")
+                .Where(p => p.Id == "proj" || p.Id == "cad" || p.Id == "tia" || p.Id == "codesys" || p.Id == "twincat" || p.Id == "elipse" || p.Id == "ignition" || p.Id == "eplan")
                 .Select(p => new
                 {
                     id = p.Id,
@@ -209,8 +209,10 @@ namespace Start.Cli.Commands
                         ? new[]
                         {
                             "tia io-manifest --out io.json",
+                            "twincat io-manifest --out twincat.io.json",
                             "cad io-audit --manifest io.json --dxf ./panel.dxf",
                             "elipse io-audit --manifest io.json --domain ./project.dom",
+                            "ignition io-audit --manifest io.json --path ./project",
                             "eplan io-manifest plc.csv --audit io.json",
                             "codyte proj io-audit --manifest io.json --db ./proj.db",
                             "codyte audit --dir ./manifests --html fat-audit.html"

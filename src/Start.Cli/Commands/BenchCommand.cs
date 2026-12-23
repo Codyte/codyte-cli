@@ -67,7 +67,7 @@ namespace Start.Cli.Commands
             if (product == null)
             {
                 return Task.FromResult(HubCommands.Error(2, "bench",
-                    "Specify a valid CLI: cad, tia, revit, solid, codesys, elipse, eplan, or proj (or omit for telemetry p50/p95 summary).",
+                    "Specify a valid CLI: cad, tia, revit, solid, codesys, elipse, eplan, ignition, twincat, or proj (or omit for telemetry p50/p95 summary).",
                     new[] { "codyte bench", "codyte bench tia --runs 3 --args \"info\" --compare direct-exe,shim-ps1,daemon" }));
             }
 

@@ -135,7 +135,7 @@ namespace Start.Cli.Commands
             ".git", ".vs", "bin", "obj", "node_modules", ".handoff", "dist"
         };
 
-        private static readonly string[] BaselinePriority = new[] { "tia", "codesys", "eplan" };
+        private static readonly string[] BaselinePriority = new[] { "tia", "codesys", "twincat", "eplan" };
 
         private static readonly Dictionary<string, int> RuleOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
         {
@@ -1056,7 +1056,7 @@ namespace Start.Cli.Commands
         {
             var stem = Path.GetFileNameWithoutExtension(fullPath) ?? "manifest";
             var lower = stem.ToLowerInvariant();
-            foreach (var known in new[] { "tia", "codesys", "eplan", "elipse", "cad", "revit", "proj", "solid" })
+            foreach (var known in new[] { "tia", "codesys", "twincat", "eplan", "elipse", "ignition", "cad", "revit", "proj", "solid" })
             {
                 if (lower == known || lower.StartsWith(known + "-", StringComparison.Ordinal) || lower.StartsWith(known + "_", StringComparison.Ordinal) || lower.StartsWith(known + ".", StringComparison.Ordinal))
                     return known;

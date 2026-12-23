@@ -119,6 +119,26 @@ namespace Start.Cli.Commands
                 }
             }
 
+            if (p.SuitePathHints != null && p.SuitePathHints.Length > 0 && env.PathExists != null)
+            {
+                foreach (var pathHint in p.SuitePathHints)
+                {
+                    if (!string.IsNullOrWhiteSpace(pathHint) && env.PathExists(pathHint))
+                        return true;
+                }
+            }
+
+            if (p.SuiteEnvDirHints != null && p.SuiteEnvDirHints.Length > 0 && env.GetEnv != null && env.PathExists != null)
+            {
+                foreach (var envVar in p.SuiteEnvDirHints)
+                {
+                    if (string.IsNullOrWhiteSpace(envVar)) continue;
+                    var val = env.GetEnv(envVar);
+                    if (!string.IsNullOrWhiteSpace(val) && env.PathExists(val.Trim()))
+                        return true;
+                }
+            }
+
             if (p.SuiteRegistryHints != null && p.SuiteRegistryHints.Length > 0 && env.RegistryKeyExists != null)
             {
                 foreach (var regHint in p.SuiteRegistryHints)

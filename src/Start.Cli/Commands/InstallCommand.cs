@@ -30,7 +30,7 @@ namespace Start.Cli.Commands
             var targetArg = HubCommands.FirstPositional(args);
             if (string.IsNullOrWhiteSpace(targetArg))
             {
-                return HubCommands.Error(2, "install", "Missing target (<cad|tia|revit|solid|codesys|elipse|eplan|proj|all>).",
+                return HubCommands.Error(2, "install", "Missing target (<cad|tia|revit|solid|codesys|elipse|eplan|ignition|twincat|proj|all>).",
                     new[] { "codyte install proj --apply", "codyte detect" });
             }
 

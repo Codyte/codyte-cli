@@ -31,7 +31,7 @@ namespace Start.Cli.Commands
             var product = Catalog.FindProduct(targetArg);
             if (product == null || !product.Commercial)
             {
-                return HubCommands.Error(2, "trial", "Specify a commercial CLI: cad, tia, revit, solid, codesys, elipse, or eplan.",
+                return HubCommands.Error(2, "trial", "Specify a commercial CLI: cad, tia, revit, solid, codesys, elipse, eplan, ignition, or twincat.",
                     new[] { "codyte trial cad --email engineer@company.com" });
             }
 
@@ -196,7 +196,7 @@ namespace Start.Cli.Commands
             var product = Catalog.FindProduct(targetArg);
             if (product == null || !product.Commercial)
             {
-                return HubCommands.Error(2, "license", "Specify a commercial CLI: cad, tia, revit, solid, codesys, elipse, or eplan.",
+                return HubCommands.Error(2, "license", "Specify a commercial CLI: cad, tia, revit, solid, codesys, elipse, eplan, ignition, or twincat.",
                     new[] { "codyte license cad --file ./cad.lic --apply" });
             }
 
