@@ -1,0 +1,134 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (defaults to Start.Cli.csproj Version)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      HAS_WINGET_TOKEN: ${{ secrets.WINGET_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run tests and privacy scan
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/test.ps1
+
+      - name: Resolve release version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '${{ inputs.version }}'.Trim()
+          if ([string]::IsNullOrWhiteSpace($ver) -and '${{ github.ref_type }}' -eq 'tag') {
+            $ver = '${{ github.ref_name }}'
+          }
+          $ver = $ver.TrimStart('v')
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            [xml]$projXml = Get-Content -LiteralPath 'src/Start.Cli/Start.Cli.csproj' -Raw
+            $ver = ([string]$projXml.Project.PropertyGroup.Version | Select-Object -First 1).Trim()
+          }
+          if ([string]::IsNullOrWhiteSpace($ver)) { throw 'Could not resolve release version.' }
+          "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TAG=v$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Resolved release version: $ver (tag v$ver)"
+
+      - name: Pack zip and .mcpb bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outDir = Join-Path $env:RUNNER_TEMP 'release-dist'
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+          pwsh -NoProfile -File scripts/pack.ps1 -OutDir $outDir -Version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $zipPath = Join-Path $outDir "codyte-cli-$($env:VERSION)-win-x64.zip"
+          pwsh -NoProfile -File scripts/pack-mcpb.ps1 -OutDir $outDir -Version $env:VERSION -ZipPath $zipPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $mcpbPath = Join-Path $outDir "codyte-mcp-$($env:VERSION)-win-x64.mcpb"
+          $mcpbSha = (Get-FileHash -Path $mcpbPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "OUT_DIR=$outDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "MCPB_SHA256=$mcpbSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Packed $zipPath and $mcpbPath (sha256=$mcpbSha)"
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assets = @(
+            (Join-Path $env:OUT_DIR "codyte-cli-$($env:VERSION)-win-x64.zip"),
+            (Join-Path $env:OUT_DIR "codyte-cli-$($env:VERSION)-win-x64.zip.sha256"),
+            (Join-Path $env:OUT_DIR "codyte-mcp-$($env:VERSION)-win-x64.mcpb"),
+            (Join-Path $env:OUT_DIR "codyte-mcp-$($env:VERSION)-win-x64.mcpb.sha256")
+          )
+          foreach ($a in $assets) {
+            if (-not (Test-Path -LiteralPath $a -PathType Leaf)) { throw "Missing asset: $a" }
+          }
+
+          $ErrorActionPreference = 'Continue'
+          gh release view $env:TAG *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = 'Stop'
+
+          if ($exists) {
+            gh release upload $env:TAG @assets --clobber
+          } else {
+            gh release create $env:TAG @assets --title "Codyte CLI $($env:TAG)" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish to MCP Registry
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $mcpbUrl = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$($env:TAG)/codyte-mcp-$($env:VERSION)-win-x64.mcpb"
+          $manifest = Get-Content -LiteralPath 'server.json' -Raw | ConvertFrom-Json
+          $manifest.version = $env:VERSION
+          $manifest.packages[0].identifier = $mcpbUrl
+          $manifest.packages[0].version = $env:VERSION
+          $manifest.packages[0].fileSha256 = $env:MCPB_SHA256
+          $manifest | ConvertTo-Json -Depth 8 | Set-Content -Path 'server.json' -Encoding utf8NoBOM
+
+          $pubDir = Join-Path $env:RUNNER_TEMP 'mcp-publisher'
+          New-Item -ItemType Directory -Path $pubDir -Force | Out-Null
+          $tgz = Join-Path $pubDir 'mcp-publisher.tar.gz'
+          curl.exe -fsSL -o $tgz https://github.com/modelcontextprotocol/registry/releases/download/v1.8.41/mcp-publisher_windows_amd64.tar.gz
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tar -xzf $tgz -C $pubDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $pub = Join-Path $pubDir 'mcp-publisher.exe'
+          & $pub validate server.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $pub login github-oidc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $pub publish --skip-existing server.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Submit Winget PR
+        if: ${{ env.HAS_WINGET_TOKEN == 'true' }}
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: StartAutomacao.Codyte
+          installers-regex: 'codyte-cli-.*-win-x64\.zip$'
+          token: ${{ secrets.WINGET_TOKEN }}

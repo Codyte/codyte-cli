@@ -1,7 +1,9 @@
 param(
     [string]$Version = '',
     [string]$OutDir = '',
-    [string]$SourceZip = ''
+    [Alias('SourceZip')]
+    [string]$ZipPath = '',
+    [string]$ExePath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,17 +22,6 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
 }
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 
-if ([string]::IsNullOrWhiteSpace($SourceZip)) {
-    $SourceZip = Join-Path $OutDir "codyte-cli-$Version-win-x64.zip"
-    $releaseUrl = "https://github.com/Codyte/codyte-cli/releases/download/v$Version/codyte-cli-$Version-win-x64.zip"
-    Write-Output "Downloading release zip: $releaseUrl"
-    & curl.exe -fsSL -o $SourceZip $releaseUrl
-    if ($LASTEXITCODE -ne 0) { throw "Failed to download $releaseUrl (exit $LASTEXITCODE)" }
-}
-if (-not (Test-Path -LiteralPath $SourceZip -PathType Leaf)) {
-    throw "SourceZip not found: $SourceZip"
-}
-
 $stageDir = Join-Path $OutDir "stage-$Version"
 if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
 $binDir = Join-Path $stageDir 'bin'
@@ -39,13 +30,32 @@ New-Item -ItemType Directory -Path $binDir -Force | Out-Null
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-$srcArchive = [System.IO.Compression.ZipFile]::OpenRead($SourceZip)
-try {
-    $exeEntry = $srcArchive.Entries | Where-Object { $_.FullName -eq 'codyte.exe' } | Select-Object -First 1
-    if (-not $exeEntry) { throw "codyte.exe not found inside $SourceZip" }
-    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($exeEntry, (Join-Path $binDir 'codyte.exe'), $true)
-} finally {
-    $srcArchive.Dispose()
+$destExe = Join-Path $binDir 'codyte.exe'
+if (-not [string]::IsNullOrWhiteSpace($ExePath)) {
+    if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
+        throw "ExePath not found: $ExePath"
+    }
+    Copy-Item -LiteralPath $ExePath -Destination $destExe -Force
+} else {
+    if ([string]::IsNullOrWhiteSpace($ZipPath)) {
+        $ZipPath = Join-Path $OutDir "codyte-cli-$Version-win-x64.zip"
+        $releaseUrl = "https://github.com/Codyte/codyte-cli/releases/download/v$Version/codyte-cli-$Version-win-x64.zip"
+        Write-Output "Downloading release zip: $releaseUrl"
+        & curl.exe -fsSL -o $ZipPath $releaseUrl
+        if ($LASTEXITCODE -ne 0) { throw "Failed to download $releaseUrl (exit $LASTEXITCODE)" }
+    }
+    if (-not (Test-Path -LiteralPath $ZipPath -PathType Leaf)) {
+        throw "ZipPath not found: $ZipPath"
+    }
+
+    $srcArchive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        $exeEntry = $srcArchive.Entries | Where-Object { $_.FullName -eq 'codyte.exe' } | Select-Object -First 1
+        if (-not $exeEntry) { throw "codyte.exe not found inside $ZipPath" }
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($exeEntry, $destExe, $true)
+    } finally {
+        $srcArchive.Dispose()
+    }
 }
 
 foreach ($doc in @('LICENSE', 'README.md', 'SKILL.md')) {
