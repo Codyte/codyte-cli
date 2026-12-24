@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Codyte/codyte-cli",
+  "title": "Codyte CLI Hub",
+  "description": "MIT stdio MCP gateway & CLI hub for 9 industrial engineering CLIs and Proj-CLI.",
+  "version": "0.8.3",
+  "websiteUrl": "https://startautomation.com.br/codyte/",
+  "repository": {
+    "url": "https://github.com/Codyte/codyte-cli",
+    "source": "github",
+    "id": "1504265877"
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/Codyte/codyte-cli/releases/download/v0.8.3/codyte-cli-0.8.3-win-x64.zip",
+      "version": "0.8.3",
+      "fileSha256": "aba6a7aa1e8347dcaceed70ffb5b4504bc493d709f5ab09bdf0afaf08f12b358",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
