@@ -68,6 +68,28 @@ namespace Start.Cli.Commands
                 skillsStatus[s.Id] = hosts.Values.Any(root => File.Exists(Path.Combine(root, s.Id, "SKILL.md")));
             }
 
+            var trialSuggestions = new List<object>();
+            foreach (var p in Catalog.Products)
+            {
+                if (p.Id != "tia" || !DetectSuiteInstalled(env, p)) continue;
+                var licPath = env.ResolveLicensePath(p);
+                var licensed = licPath != null && File.Exists(licPath);
+                if (licensed) continue;
+                var tiaInstalled = clis.Any(c => (string)c.GetType().GetProperty("id").GetValue(c) == "tia"
+                    && (bool)c.GetType().GetProperty("installed").GetValue(c));
+                trialSuggestions.Add(new
+                {
+                    id = p.Id,
+                    product = p.Name,
+                    suite = p.SuiteDisplayName,
+                    trialDays = 14,
+                    installed = tiaInstalled,
+                    licensed = false,
+                    url = "https://startautomation.com.br/tia-portal-cli/?utm_source=codyte&utm_medium=cli&utm_campaign=detect",
+                    hint = tiaInstalled ? "codyte trial tia --apply" : "codyte install tia --apply"
+                });
+            }
+
             var next = new List<string>();
             if (!skillsStatus.Values.All(v => v))
                 next.Add("codyte skills install --apply");
@@ -88,6 +110,7 @@ namespace Start.Cli.Commands
                     clis,
                     agentHosts = hosts.Keys.OrderBy(x => x).ToArray(),
                     companionSkills = skillsStatus,
+                    trialSuggestions,
                     next
                 }
             };

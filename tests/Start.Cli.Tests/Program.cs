@@ -130,6 +130,7 @@ namespace Start.Cli.Tests
             await RunAsync("HelpJson_Under9500Bytes_AndSchemaUnder2KB", TestHelpAndSchemasAsync);
             await RunAsync("SkillsInfo_ContainsEmpiricalRoiProof", TestSkillsInfoRoiAsync);
             await RunAsync("Detect_IsolatedSandbox_ReturnsZeroAndNextHints", TestDetectSandboxAsync);
+            await RunAsync("Detect_TiaPortalDetected_SuggestsUtmTrial_And_NotDetected_DoesNot", TestDetectTiaTrialSuggestionAsync);
             await RunAsync("Install_DryRun_DoesNotMutateFilesystem", TestInstallDryRunAsync);
             await RunAsync("Install_Apply_VerifiesSha256_ExtractsAndCreatesShim", TestInstallApplyAndShaGuardAsync);
             await RunAsync("Install_RejectsZipSlip", TestZipSlipGuardAsync);
@@ -317,6 +318,32 @@ namespace Start.Cli.Tests
                 Assert(Encoding.UTF8.GetByteCount(json) <= CliOutputGuard.AntigravityMaxBytes, "detect <= 9.5 KB");
                 Assert(json.Contains("\"detected\":true"), "AutoCAD suite detected");
                 Assert(json.Contains("antigravity") && json.Contains("claude"), "agent hosts detected");
+            }
+            finally { Cleanup(root); }
+            return Task.CompletedTask;
+        }
+
+        private static Task TestDetectTiaTrialSuggestionAsync()
+        {
+            const string utm = "https://startautomation.com.br/tia-portal-cli/?utm_source=codyte&utm_medium=cli&utm_campaign=detect";
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var none = HubCommands.Serialize(HubCommands.Detect(env).Payload);
+                Assert(none.Contains("\"trialSuggestions\":[]"), "no TIA -> empty trialSuggestions");
+                Assert(!none.Contains("utm_campaign=detect"), "no TIA -> no UTM link");
+
+                Directory.CreateDirectory(Path.Combine(root, "pf", "Siemens", "Automation", "Portal V19"));
+                var res = HubCommands.Detect(env);
+                var json = HubCommands.Serialize(res.Payload);
+                using (var doc = JsonDocument.Parse(json))
+                {
+                    var arr = doc.RootElement.GetProperty("trialSuggestions");
+                    Assert(arr.GetArrayLength() == 1, "TIA detected -> 1 suggestion");
+                    Assert(arr[0].GetProperty("url").GetString() == utm, "TIA detected -> UTM trial link");
+                }
+                Assert(json.Contains("codyte install tia --apply") && json.Contains("\"trialDays\":14"), "TIA detected -> install hint + 14d");
+                Assert(Encoding.UTF8.GetByteCount(json) <= CliOutputGuard.AntigravityMaxBytes, "detect w/ TIA <= 9.5 KB");
             }
             finally { Cleanup(root); }
             return Task.CompletedTask;
