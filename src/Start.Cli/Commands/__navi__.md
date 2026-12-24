@@ -1,5 +1,5 @@
 # __navi__ · `src/Start.Cli/Commands/` — 18 files → code symbols / text NAV ranges
-<!-- navindex · 2026-12-23 · DO NOT EDIT BY HAND; regen via navindex skill · https://github.com/Codyte/navindex -->
+<!-- navindex · 2026-12-24 · DO NOT EDIT BY HAND; regen via navindex skill · https://github.com/Codyte/navindex -->
 ↑ repo tree: [`../../../__navi__.md`](../../../__navi__.md)
 
 - **AuditCommand.cs** (241 ln)
@@ -16,8 +16,8 @@
   <sub>L21:class ConvertCommand  L41:class PreparedSignal  L51:class GeneratedArtifact  L61:.Convert  L147:.PrepareSignals  L194:.GenerateTargetArtifact  L209:case "twincat"  L214:case "ignition"  L219:case "codesys"  L224:case "tia"  L229:case "elipse"  L252:.GenerateTwinCatGvl  L293:.ResolveTwinCatAtClause  L309:.GenerateIgnitionTagsJson  L363:.GenerateCodesysPlcOpenXml  L413:.BuildTc6TypeElement  L432:.GenerateTiaCsv  L453:.GenerateElipseCsv  L473:.MapTypeForTarget  L477:case "ignition"  L490:case "tia"  L503:case "elipse"  L521:.SanitizeIdentifier  L534:.InferDirectionFromAddress …+13</sub>
 - **DetectCommand.cs** (174 ln)
   <sub>L21:class DetectCommand  L26:.Detect  L96:.DetectSuiteInstalled  L154:.FindInstalledCommand</sub>
-- **DoctorCommand.cs** (504 ln)
-  <sub>L21:class DoctorCommand  L26:.Doctor  L280:.FeedbackAsync  L411:.RedactFeedbackText  L481:.ReplaceCaseInsensitiveCount</sub>
+- **DoctorCommand.cs** (651 ln)
+  <sub>L21:class DoctorCommand  L28:.Doctor  L31:.DoctorWithVersion  L298:.FetchLatestHubVersionAsync  L354:.IsNewerVersion  L382:.TryParseSemVer  L427:.FeedbackAsync  L558:.RedactFeedbackText  L628:.ReplaceCaseInsensitiveCount</sub>
 - **HelpCommand.cs** (107 ln)
   <sub>L21:class HelpCommand  L26:.Version  L43:.Help</sub>
 - **InstallCommand.cs** (417 ln)
@@ -34,7 +34,7 @@
   <sub>L21:class TraceCommand  L23:.Trace</sub>
 - **TraceRunner.cs** (651 ln)
   <sub>L38:class TraceRunner  L40:class DisciplineTraceResult  L56:class TraceCapabilitySet  L63:.ExecuteProjTrace  L179:.ExecuteSimpleTraceDiscipline  L281:.DetectTraceCapabilities  L395:.CollectTraceRoots  L424:.FindFirstMatchingFile  L437:.FindFirstExtensionFile  L455:.FindWinccXmlDir  L476:.ParseTraceMatches  L624:.FormatMatchItem  L644:.TruncateInline</sub>
-- **TrialCommand.cs** (384 ln)
-  <sub>L21:class TrialCommand  L28:.TrialAsync  L192:.LicenseAsync  L338:.WriteLicenseFile  L347:.GenerateNonce  L357:.AllocateLoopbackPort  L366:.FixedTimeEquals  L374:.WriteHttpJson</sub>
+- **TrialCommand.cs** (434 ln)
+  <sub>L34:class TrialCommand  L41:.TrialAsync  L210:.LicenseAsync  L356:.WriteLicenseFile  L365:.GenerateNonce  L375:.AllocateLoopbackPort  L384:.FixedTimeEquals  L392:.ResolveAllowedOrigin  L424:.WriteHttpJson</sub>
 - **UpdateCommand.cs** (480 ln)
   <sub>L31:class UpdateCommand  L36:.UpdateAsync  L288:.CleanupStaleExeBackups  L300:.TryMoveLockedExeAside  L447:.WriteInstalledMeta  L458:.static</sub>

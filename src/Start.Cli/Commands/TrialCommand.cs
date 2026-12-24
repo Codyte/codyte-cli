@@ -1,3 +1,16 @@
+// ====================== BEGIN NAV INDEX ======================
+// NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+//   L34     382B  class TrialCommand
+//   L41     8.2K  .TrialAsync
+//   L210    6.6K  .LicenseAsync
+//   L356    410B  .WriteLicenseFile
+//   L365    333B  .GenerateNonce
+//   L375    288B  .AllocateLoopbackPort
+//   L384    303B  .FixedTimeEquals
+//   L392    1.5K  .ResolveAllowedOrigin
+//   L424    410B  .WriteHttpJson
+// ======================= END NAV INDEX =======================
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -79,6 +92,9 @@ namespace Start.Cli.Commands
                 listener.Start();
                 onListenerReady?.Invoke(port, state);
 
+                if (!headless && onListenerReady == null)
+                    Console.Error.WriteLine("Aguardando ativacao no navegador (127.0.0.1:" + port + ") \u2014 clique em Permitir se o navegador pedir acesso a rede local, ou use o comando --pickup.");
+
                 if (!headless)
                     env.OpenBrowser?.Invoke(trialUrl);
 
@@ -95,9 +111,11 @@ namespace Start.Cli.Commands
                         var req = ctx.Request;
                         var res = ctx.Response;
 
-                        res.Headers.Add("Access-Control-Allow-Origin", env.SiteBaseUrl);
+                        res.Headers.Add("Access-Control-Allow-Origin", ResolveAllowedOrigin(env.SiteBaseUrl, req.Headers["Origin"]));
+                        res.Headers.Add("Access-Control-Allow-Private-Network", "true");
                         res.Headers.Add("Access-Control-Allow-Methods", "POST, OPTIONS");
                         res.Headers.Add("Access-Control-Allow-Headers", "Content-Type");
+                        res.Headers.Add("Vary", "Origin");
 
                         if (string.Equals(req.HttpMethod, "OPTIONS", StringComparison.OrdinalIgnoreCase))
                         {
@@ -369,6 +387,38 @@ namespace Start.Cli.Commands
             var ba = Encoding.UTF8.GetBytes(a);
             var bb = Encoding.UTF8.GetBytes(b);
             return CryptographicOperations.FixedTimeEquals(ba, bb);
+        }
+
+        private static string ResolveAllowedOrigin(string siteBaseUrl, string requestOrigin)
+        {
+            var fallback = (siteBaseUrl ?? Catalog.DefaultSiteBase).Trim().TrimEnd('/');
+            if (string.IsNullOrWhiteSpace(requestOrigin))
+                return fallback;
+
+            var trimmedOrigin = requestOrigin.Trim();
+            if (!trimmedOrigin.EndsWith("/", StringComparison.Ordinal) &&
+                Uri.TryCreate(fallback, UriKind.Absolute, out var baseUri) &&
+                Uri.TryCreate(trimmedOrigin, UriKind.Absolute, out var reqUri) &&
+                string.IsNullOrEmpty(reqUri.UserInfo) &&
+                reqUri.AbsolutePath == "/" &&
+                string.IsNullOrEmpty(reqUri.Query) &&
+                string.IsNullOrEmpty(reqUri.Fragment) &&
+                string.Equals(reqUri.Scheme, baseUri.Scheme, StringComparison.OrdinalIgnoreCase) &&
+                reqUri.Port == baseUri.Port)
+            {
+                var baseHost = baseUri.Host;
+                var counterpartHost = baseHost.StartsWith("www.", StringComparison.OrdinalIgnoreCase)
+                    ? baseHost.Substring(4)
+                    : "www." + baseHost;
+
+                if (string.Equals(reqUri.Host, baseHost, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(reqUri.Host, counterpartHost, StringComparison.OrdinalIgnoreCase))
+                {
+                    return trimmedOrigin;
+                }
+            }
+
+            return fallback;
         }
 
         private static void WriteHttpJson(HttpListenerResponse res, int status, string json)

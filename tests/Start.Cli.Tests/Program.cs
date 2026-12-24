@@ -1,3 +1,67 @@
+// ====================== BEGIN NAV INDEX ======================
+// NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+//   L83     150B  class MockHttpHandler
+//   L86     109B  .MockHttpHandler
+//   L87     186B  .SendAsync
+//   L91     113B  class Program
+//   L96     8.3K  .Main
+//   L190    427B  .RunAsync
+//   L205    144B  .Assert
+//   L210    1.4K  .CreateSandbox
+//   L234    158B  .Cleanup
+//   L239    647B  .MakeZip
+//   L256    1.1K  .TestHelpAndSchemasAsync
+//   L278    974B  .TestSkillsInfoRoiAsync
+//   L296    825B  .TestDetectSandboxAsync
+//   L313    481B  .TestInstallDryRunAsync
+//   L325    2.0K  .TestInstallApplyAndShaGuardAsync
+//   L363    771B  .TestZipSlipGuardAsync
+//   L380    5.9K  .TestTrialLoopbackAsync
+//   L462    2.1K  .TestLicenseFileAndPickupAsync
+//   L503    2.5K  .TestSkillsInstallAndSyncAsync
+//   L544    5.4K  .TestInstallAutoSkillSyncAsync
+//   L630    5.3K  .TestSkillsSyncCanonical5HostsAsync
+//   L703    2.0K  .TestTempSandboxGuardAsync
+//   L739    559B  .TestProjNotInstalledAsync
+//   L753    821B  .TestDoctorAsync
+//   L771    2.6K  .TestMcpProtocolAsync
+//   L819    1.3K  .TestMcpCliDetectAsync
+//   L845    4.4K  .TestMcpCliDaemonAndRunPipeAsync
+//   L923    4.9K  .TestMcpCliBatchProportionalAsync
+//   L1015   1.1K  .TestUtf8SubprocessIoAsync
+//   L1030   3.9K  .TestA1AssemblyVersionAndWorkerDiagnosticsAsync
+//   L1093   6.9K  .TestA2DaemonExecDeadlineNoRetryAndRecoveryAsync
+//   L1206   2.8K  .TestA5BenchShimVsDaemonAsync
+//   L1252   6.4K  .TestPathSafetyAndUniversalUpdateAsync
+//   L1345   8.1K  .TestProfileAndMcpReadOnlyGuardAsync
+//   L1487   5.9K  .TestTraceMockedProjAndTiaAsync
+//   L1590   3.4K  .TestFeedbackRedactionAsync
+//   L1639    10K  .TestA4RequestTrackingAndUnknownRequestAsync
+//   L1797   7.5K  .TestA5AllowedClisEnforcementAsync
+//   L1927   170B  .TestA6TraceCapabilitiesAndBenchParityAsync
+//   L1932   6.8K  Part 1: trace capability selection, WinCC Classic, approvedSources, un
+//   L2029   5.0K  Part 2: bench direct-exe vs shim-ps1 vs daemon + semantic JSON & targe
+//   L2096   1.7K  .TestProjCmdExitCodePropagationAsync
+//   L2132   4.3K  .TestEplanCatalogAndDetectionAsync
+//   L2204   6.6K  .TestIgnitionAndTwincatCatalogAndDetectionAsync
+//   L2299   2.6K  .TestSelfUpdateLockedExeRenameAsideAsync
+//   L2343   7.5K  .TestMcpCliBatchAutoDaemonAsync
+//   L2479   4.7K  .TestMcpCliBatchCrossCliParallelAndOrderAsync
+//   L2570   315B  .MakeMockTwoLineLic
+//   L2577   6.0K  .TestDoctorLicenseStatesAsync
+//   L2667   7.3K  .TestMcpResourcesCachingAsync
+//   L2772   8.1K  .TestMcpAutoInjectTargetAsync
+//   L2910   4.2K  .TestHubTelemetryRotationAndBenchTableAsync
+//   L2980   4.7K  .TestMcpCliBatchHostAwareMaxBytesAsync
+//   L3056   4.5K  .TestMcpCliBatchTruncatorShownBytesInvariantAsync
+//   L3133   7.3K  .TestMcpShimOnlyVerbsBypassDaemonAsync
+//   L3262   7.5K  .TestEnsureShimCommercialZipLayoutAsync
+//   L3375   5.8K  .TestMenuTreeNonTtyAndUninstallAsync
+//   L3461   3.6K  .TestEnsureUserPathIdempotentAndSandboxedAsync
+//   L3527   6.7K  .TestDoctorFixRepairsAndIdempotencyAsync
+//   L3630   4.9K  .TestDoctorLatestVersionCheckAsync
+// ======================= END NAV INDEX =======================
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -316,6 +380,7 @@ namespace Start.Cli.Tests
         private static async Task TestTrialLoopbackAsync()
         {
             var env = CreateSandbox(out var root);
+            env.SiteBaseUrl = "https://mock.start.test/";
             try
             {
                 var dry = await HubCommands.TrialAsync(env, new[] { "cad", "--email", "eng@example.com", "--dry-run" });
@@ -332,6 +397,31 @@ namespace Start.Cli.Tests
                     var licText = "START-TRIAL-MOCK-PAYLOAD";
                     var sha = HubCommands.ComputeSha256Hex(Encoding.UTF8.GetBytes(licText));
 
+                    // Preflight: OPTIONS /callback with www. counterpart echoes exact Origin + PNA + Vary
+                    using (var preflightReq = new HttpRequestMessage(HttpMethod.Options, cbUrl))
+                    {
+                        preflightReq.Headers.Add("Origin", "https://www.mock.start.test");
+                        preflightReq.Headers.Add("Access-Control-Request-Private-Network", "true");
+                        var preflightResp = await client.SendAsync(preflightReq);
+                        Assert(preflightResp.StatusCode == HttpStatusCode.NoContent, "OPTIONS /callback returns 204");
+                        Assert(preflightResp.Headers.TryGetValues("Access-Control-Allow-Private-Network", out var pnaVals) && System.Linq.Enumerable.Contains(pnaVals, "true"),
+                            "OPTIONS /callback returns Access-Control-Allow-Private-Network: true");
+                        Assert(preflightResp.Headers.TryGetValues("Access-Control-Allow-Origin", out var aoVals) && System.Linq.Enumerable.Contains(aoVals, "https://www.mock.start.test"),
+                            "OPTIONS /callback echoes matching www. Origin");
+                        Assert(preflightResp.Headers.TryGetValues("Vary", out var varyVals) && System.Linq.Enumerable.Contains(varyVals, "Origin"),
+                            "OPTIONS /callback returns Vary: Origin");
+                    }
+
+                    // Preflight: untrusted Origin falls back to SiteBaseUrl without trailing slash
+                    using (var untrustedReq = new HttpRequestMessage(HttpMethod.Options, cbUrl))
+                    {
+                        untrustedReq.Headers.Add("Origin", "https://evil.example.com");
+                        var untrustedResp = await client.SendAsync(untrustedReq);
+                        Assert(untrustedResp.StatusCode == HttpStatusCode.NoContent, "untrusted OPTIONS returns 204");
+                        Assert(untrustedResp.Headers.TryGetValues("Access-Control-Allow-Origin", out var fbVals) && System.Linq.Enumerable.Contains(fbVals, "https://mock.start.test"),
+                            "untrusted Origin falls back to trimmed SiteBaseUrl");
+                    }
+
                     // Negative guard: wrong state rejected 403
                     var wrongPayload = JsonSerializer.Serialize(new { state = "wrong-nonce", product = "cad", lic = licText, sha256 = sha });
                     var badResp = await client.PostAsync(cbUrl, new StringContent(wrongPayload, Encoding.UTF8, "application/json"));
@@ -342,10 +432,23 @@ namespace Start.Cli.Tests
                     var badShaResp = await client.PostAsync(cbUrl, new StringContent(badShaPayload, Encoding.UTF8, "application/json"));
                     Assert(badShaResp.StatusCode == HttpStatusCode.BadRequest, "wrong sha returns 400");
 
-                    // Positive: valid state + sha succeeds 200
+                    // Positive: valid state + sha succeeds 200 with PNA + Vary headers
                     var goodPayload = JsonSerializer.Serialize(new { state = ready.State, product = "cad", lic = licText, sha256 = sha });
-                    var okResp = await client.PostAsync(cbUrl, new StringContent(goodPayload, Encoding.UTF8, "application/json"));
-                    Assert(okResp.StatusCode == HttpStatusCode.OK, "valid callback returns 200");
+                    using (var postReq = new HttpRequestMessage(HttpMethod.Post, cbUrl)
+                    {
+                        Content = new StringContent(goodPayload, Encoding.UTF8, "application/json")
+                    })
+                    {
+                        postReq.Headers.Add("Origin", "https://mock.start.test");
+                        var okResp = await client.SendAsync(postReq);
+                        Assert(okResp.StatusCode == HttpStatusCode.OK, "valid callback returns 200");
+                        Assert(okResp.Headers.TryGetValues("Access-Control-Allow-Private-Network", out var okPna) && System.Linq.Enumerable.Contains(okPna, "true"),
+                            "POST /callback returns Access-Control-Allow-Private-Network: true");
+                        Assert(okResp.Headers.TryGetValues("Access-Control-Allow-Origin", out var okAo) && System.Linq.Enumerable.Contains(okAo, "https://mock.start.test"),
+                            "POST /callback returns trimmed Access-Control-Allow-Origin");
+                        Assert(okResp.Headers.TryGetValues("Vary", out var okVary) && System.Linq.Enumerable.Contains(okVary, "Origin"),
+                            "POST /callback returns Vary: Origin");
+                    }
                 }
 
                 var result = await trialTask;
