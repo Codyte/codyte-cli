@@ -18,6 +18,7 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    environment: production
     env:
       HAS_WINGET_TOKEN: ${{ secrets.WINGET_TOKEN != '' }}
     steps:
