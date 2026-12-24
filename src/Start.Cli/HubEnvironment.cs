@@ -1,3 +1,47 @@
+// ====================== BEGIN NAV INDEX ======================
+// NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+//   L56      46B  class ProcessResult
+//   L58      42B  .ExitCode
+//   L59      59B  .StdOut
+//   L60      66B  .StdErr
+//   L63      48B  class AgentHostTarget
+//   L65      41B  .Host
+//   L66      44B  .BaseDir
+//   L67      46B  .SkillsDir
+//   L68      45B  .RulesDir
+//   L69      44B  .RuleExt
+//   L70      73B  .Format
+//   L73      47B  class HubEnvironment
+//   L75      75B  .SiteBaseUrl
+//   L76      48B  .InstallRoot
+//   L77      50B  .HubInstallDir
+//   L78      48B  .LocalBinDir
+//   L79      52B  .IsDefaultLocalBin
+//   L80      63B  .EnsureUserPath
+//   L81      54B  .GetUserPath
+//   L82      56B  .SetUserPath
+//   L83      56B  .BroadcastPathChange
+//   L84      51B  .UserProfileDir
+//   L85      47B  .ScratchDir
+//   L86      57B  .LocalSkillsSourceDir
+//   L87      95B  .GetEnv
+//   L88      45B  .Http
+//   L89      56B  .OpenBrowser
+//   L90      86B  .RunProcess
+//   L91     105B  .PathExists
+//   L92      94B  .RegistryKeyExists
+//   L93      57B  .ProgramFilesRoots
+//   L95     517B  .DefaultRegistryKeyExists
+//   L112    2.9K  .CreateDefault
+//   L172    1.6K  .DefaultRunProcess
+//   L213    977B  .ResolveProductInstallDir
+//   L236    433B  .ResolveLicensePath
+//   L245    761B  .ResolveHubInstallDir
+//   L265    2.9K  .GetAgentHostTargets
+//   L337    432B  .DetectAgentHostTargets
+//   L348    423B  .DetectAgentSkillRoots
+// ======================= END NAV INDEX =======================
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -34,6 +78,9 @@ namespace Start.Cli
         public string LocalBinDir { get; set; }
         public bool IsDefaultLocalBin { get; set; }
         public Func<string, bool> EnsureUserPath { get; set; }
+        public Func<string> GetUserPath { get; set; }
+        public Action<string> SetUserPath { get; set; }
+        public Action BroadcastPathChange { get; set; }
         public string UserProfileDir { get; set; }
         public string ScratchDir { get; set; }
         public string LocalSkillsSourceDir { get; set; }

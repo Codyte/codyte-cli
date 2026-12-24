@@ -1,17 +1,17 @@
 # __navi__ · `src/Start.Cli/` — 7 files → code symbols / text NAV ranges
-<!-- navindex · 2026-12-23 · DO NOT EDIT BY HAND; regen via navindex skill · https://github.com/Codyte/navindex -->
+<!-- navindex · 2026-12-24 · DO NOT EDIT BY HAND; regen via navindex skill · https://github.com/Codyte/navindex -->
 ↑ repo tree: [`../../__navi__.md`](../../__navi__.md)
 
 - **Catalog.cs** (289 ln)
   <sub>L8:class ProductSpec  L10:.Id  L11:.Name  L12:.Command  L13:.Slug  L14:.InstallFolder  L15:.LicFileName  L16:.Commercial  L17:.LatestPath  L18:.PackagePath  L19:.EnvHomeVar  L20:.BootVerb  L21:.ProjectExtensions  L22:.SkillAliases  L23:.SuiteProgramHints  L24:.SuitePathHints  L25:.SuiteEnvDirHints  L26:.SuiteRegistryHints  L27:.SuiteDisplayName  L30:class SkillPackSpec  L32:.Id  L33:.Repo  L34:.ZipUrl  L35:.Summary …+6</sub>
 - **HubCommands.cs** (156 ln)
   <sub>L11:class CommandOutput  L13:.ExitCode  L14:.Payload  L15:.RawOutput  L16:.SuppressOutput  L19:class HubCommands  L27:class HostSyncResult  L37:.Serialize  L39:.Detect  L40:.MenuAsync  L41:.FindInstalledCommand  L43:.InstallAsync  L44:.EnsureShim  L45:.ExtractZipSafe  L47:.TrialAsync  L48:.LicenseAsync  L50:.SkillsAsync  L51:.IsUnderTempDir  L52:.ShouldBlockTempSync  L53:.GetAgentRuleMarker  L54:.GetAgentRuleContent  L55:.SyncProductToAgentHosts  L57:.Doctor  L58:.FeedbackAsync …+20</sub>
-- **HubEnvironment.cs** (306 ln)
-  <sub>L12:class ProcessResult  L14:.ExitCode  L15:.StdOut  L16:.StdErr  L19:class AgentHostTarget  L21:.Host  L22:.BaseDir  L23:.SkillsDir  L24:.RulesDir  L25:.RuleExt  L26:.Format  L29:class HubEnvironment  L31:.SiteBaseUrl  L32:.InstallRoot  L33:.HubInstallDir  L34:.LocalBinDir  L35:.IsDefaultLocalBin  L36:.EnsureUserPath  L37:.UserProfileDir  L38:.ScratchDir  L39:.LocalSkillsSourceDir  L40:.GetEnv  L41:.Http  L42:.OpenBrowser …+13</sub>
+- **HubEnvironment.cs** (359 ln)
+  <sub>L56:class ProcessResult  L58:.ExitCode  L59:.StdOut  L60:.StdErr  L63:class AgentHostTarget  L65:.Host  L66:.BaseDir  L67:.SkillsDir  L68:.RulesDir  L69:.RuleExt  L70:.Format  L73:class HubEnvironment  L75:.SiteBaseUrl  L76:.InstallRoot  L77:.HubInstallDir  L78:.LocalBinDir  L79:.IsDefaultLocalBin  L80:.EnsureUserPath  L81:.GetUserPath  L82:.SetUserPath  L83:.BroadcastPathChange  L84:.UserProfileDir  L85:.ScratchDir  L86:.LocalSkillsSourceDir …+16</sub>
 - **HubTelemetry.cs** (345 ln)
   <sub>L12:class HubTelemetryEntry  L15:.Ts  L18:.Cli  L21:.Verb  L24:.Transport  L27:.ConnectMs  L30:.QueueMs  L33:.ExecMs  L36:.Ok  L39:.ErrorCode  L42:class HubTelemetryGroupSummary  L44:.Cli  L45:.Verb  L46:.Transport  L47:.Count  L48:.OkPct  L49:.P50Ms  L50:.P95Ms  L51:.AvgConnectMs  L52:.AvgQueueMs  L53:.AvgExecMs  L56:class HubTelemetry  L70:.ResolveTelemetryDir  L78:.ResolveActiveLogPath …+11</sub>
-- **LicenseProbe.cs** (525 ln)
-  <sub>L40:class LicenseProbeResult  L42:.State  L43:.Licensed  L44:.LicensePath  L45:.ExpiresAt  L46:.Source  L47:.Reason  L49:.ToDoctorStatus  L54:case "not-required"  L55:case "valid"  L57:case "expired"  L59:case "missing"  L67:class LicenseProbe  L71:.Inspect  L150:.TryGetFallbackLicenseVerb  L167:.ResolveEffectiveLicensePath  L179:.ProbeCliVerb  L204:.ParseCliLicenseJson  L254:.NormalizeLicenseVerdict  L327:.InspectLocalLicenseFile  L474:.ParseKeyValueFields  L489:.IsExpiredDate  L501:.TryParseLicenseDate  L516:.TryGetObject</sub>
+- **LicenseProbe.cs** (532 ln)
+  <sub>L40:class LicenseProbeResult  L42:.State  L43:.Licensed  L44:.LicensePath  L45:.ExpiresAt  L46:.Source  L47:.Reason  L49:.ToDoctorStatus  L54:case "not-required"  L55:case "valid"  L57:case "expired"  L59:case "missing"  L67:class LicenseProbe  L71:.Inspect  L154:.TryGetFallbackLicenseVerb  L171:.ResolveEffectiveLicensePath  L183:.ProbeCliVerb  L208:.ParseCliLicenseJson  L260:.NormalizeLicenseVerdict  L334:.InspectLocalLicenseFile  L481:.ParseKeyValueFields  L496:.IsExpiredDate  L508:.TryParseLicenseDate  L523:.TryGetObject</sub>
 - **Program.cs** (89 ln)
   <sub>L9:class Program  L11:.Main  L34:.RunAsync  L51:case "detect"  L52:case "menu"  L53:case "install"  L54:case "trial"  L55:case "license"  L56:case "update"  L57:case "bench"  L58:case "doctor"  L59:case "skills"  L60:case "proj"  L61:case "audit"  L62:case "convert"  L63:case "recipe"  L64:case "fat"  L65:case "profile"  L66:case "trace"  L67:case "feedback"  L68:case "version"  L71:case "help"</sub>
 - **ProjectProfile.cs** (430 ln)

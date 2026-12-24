@@ -77,13 +77,13 @@ try {
     $exePath = Join-Path $hubDir 'codyte.exe'
     $shimPath = Join-Path $BinDir 'codyte.cmd'
     if (Test-Path -LiteralPath $exePath) {
-        Set-Content -Path $shimPath -Value ("@echo off`r`n`"$exePath`" %*`r`n") -Encoding Ascii
+        Set-Content -Path $shimPath -Value ("@echo off`r`n`"$exePath`" %*`r`nexit /b %ERRORLEVEL%`r`n") -Encoding Ascii
     } else {
         $dllPath = Join-Path $hubDir 'codyte.dll'
         if (-not (Test-Path -LiteralPath $dllPath)) {
             throw "Installed archive missing codyte.exe and codyte.dll in $hubDir."
         }
-        Set-Content -Path $shimPath -Value ("@echo off`r`ndotnet `"$dllPath`" %*`r`n") -Encoding Ascii
+        Set-Content -Path $shimPath -Value ("@echo off`r`ndotnet `"$dllPath`" %*`r`nexit /b %ERRORLEVEL%`r`n") -Encoding Ascii
     }
 
     if (-not $SkipPathUpdate) {

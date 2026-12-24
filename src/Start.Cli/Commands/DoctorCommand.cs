@@ -1,3 +1,17 @@
+// ====================== BEGIN NAV INDEX ======================
+// NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+//   L35     279B  class DoctorCommand
+//   L42     157B  .Doctor
+//   L45      19K  .DoctorWithVersion
+//   L477    815B  .BuildUnverifiedLicenseNextHint
+//   L492    2.5K  .FetchLatestHubVersionAsync
+//   L548    1.1K  .IsNewerVersion
+//   L576    1.5K  .TryParseSemVer
+//   L621    6.3K  .FeedbackAsync
+//   L752    3.4K  .RedactFeedbackText
+//   L822    864B  .ReplaceCaseInsensitiveCount
+// ======================= END NAV INDEX =======================
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -45,8 +59,14 @@ namespace Start.Cli.Commands
             if (targets.Length == 0)
                 return HubCommands.Error(2, "doctor", "Unknown CLI: " + filter, new[] { "codyte doctor --all" });
 
-            var pathVar = env.GetEnv("PATH") ?? string.Empty;
-            var pathSegments = pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            var processPathVar = env.GetEnv("PATH") ?? string.Empty;
+            var userPathVar = env.GetUserPath != null
+                ? (env.GetUserPath() ?? string.Empty)
+                : (env.IsDefaultLocalBin && OperatingSystem.IsWindows()
+                    ? (Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User) ?? string.Empty)
+                    : processPathVar);
+
+            var pathSegments = processPathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
                 .Select(seg => seg.Trim())
                 .Where(seg => seg.Length > 0)
                 .ToArray();
@@ -55,31 +75,68 @@ namespace Start.Cli.Commands
                 string.Equals(seg.TrimEnd('\\', '/'), normalizedLocalBin, StringComparison.OrdinalIgnoreCase));
             var binOnPath = localBinIndex >= 0;
 
-            var legacyScriptsRx = new Regex(@"(?i)[\\/]\.agents[\\/]skills[\\/][^\\/]+[\\/]scripts[\\/]?$", RegexOptions.CultureInvariant);
-            var shadowedEntries = pathSegments
-                .Select((seg, idx) => (seg, idx))
-                .Where(x => legacyScriptsRx.IsMatch(x.seg) && (localBinIndex < 0 || x.idx < localBinIndex))
-                .Select(x => x.seg)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            object pathShadow = shadowedEntries.Length > 0
-                ? new
-                {
-                    detected = true,
-                    warning = "Legacy .agents\\skills\\*\\scripts PATH entries appear before " + env.LocalBinDir + " and may shadow codyte shims.",
-                    entries = shadowedEntries
-                }
-                : null;
+            var processShadowedEntries = InstallCommand.FindPathShadowEntries(processPathVar, env.LocalBinDir);
+            var persistedShadowedEntries = InstallCommand.FindPathShadowEntries(userPathVar, env.LocalBinDir);
 
             var fixedList = new List<object>();
             var issues = new List<object>();
             var next = new List<string>();
             var pathFixed = false;
+            var pathShadowReordered = false;
 
             if (fixMode)
             {
-                // 1. User PATH repair
-                if (!binOnPath)
+                // 1. User PATH repair (prioritize .local\bin before legacy .agents\skills\*\scripts, or add if missing)
+                if (persistedShadowedEntries.Length > 0)
+                {
+                    if (dryRun)
+                    {
+                        fixedList.Add(new
+                        {
+                            kind = "path",
+                            target = env.LocalBinDir,
+                            status = "planned",
+                            action = "reorder-user-path",
+                            moveBefore = persistedShadowedEntries
+                        });
+                    }
+                    else
+                    {
+                        var reordered = InstallCommand.EnsureLocalBinPrioritizedOnUserPath(env, out var reorderErr);
+                        if (reordered)
+                        {
+                            pathFixed = true;
+                            pathShadowReordered = true;
+                            binOnPath = true;
+                            var updatedUserPath = env.GetUserPath != null
+                                ? (env.GetUserPath() ?? string.Empty)
+                                : (env.IsDefaultLocalBin && OperatingSystem.IsWindows()
+                                    ? (Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User) ?? string.Empty)
+                                    : string.Empty);
+                            persistedShadowedEntries = InstallCommand.FindPathShadowEntries(updatedUserPath, env.LocalBinDir);
+                            fixedList.Add(new
+                            {
+                                kind = "path",
+                                target = env.LocalBinDir,
+                                status = "fixed",
+                                action = "reorder-user-path",
+                                movedBefore = processShadowedEntries.Length > 0 ? processShadowedEntries : persistedShadowedEntries,
+                                restartTerminalRequired = true
+                            });
+                        }
+                        else
+                        {
+                            issues.Add(new
+                            {
+                                kind = "path-shadow",
+                                target = env.LocalBinDir,
+                                entries = persistedShadowedEntries,
+                                detail = "Failed to reorder User PATH so " + env.LocalBinDir + " precedes legacy .agents\\skills\\*\\scripts entries: " + (reorderErr ?? "unknown error")
+                            });
+                        }
+                    }
+                }
+                else if (!binOnPath)
                 {
                     if (dryRun)
                     {
@@ -118,7 +175,7 @@ namespace Start.Cli.Commands
                     }
                 }
 
-                // 2. Missing or broken shim repair for installed CLIs
+                // 2. Missing, broken, or exit-code-masking shim repair for installed CLIs
                 foreach (var p in targets)
                 {
                     var dir = env.ResolveProductInstallDir(p);
@@ -139,10 +196,13 @@ namespace Start.Cli.Commands
                     var shimCmd = Path.Combine(env.LocalBinDir, p.Command + ".cmd");
                     var missing = !File.Exists(shimCmd);
                     var broken = !missing && InstallCommand.IsShimBroken(shimCmd);
-                    if (!missing && !broken)
+                    var staleExitCode = !missing && !broken && InstallCommand.HasExitCodeMaskingBug(shimCmd);
+                    if (!missing && !broken && !staleExitCode)
                         continue;
 
-                    var reason = missing ? "missing-shim" : "broken-shim";
+                    var reason = missing
+                        ? "missing-shim"
+                        : (broken ? "broken-shim" : "stale-shim-exit-code");
                     if (dryRun)
                     {
                         fixedList.Add(new
@@ -181,50 +241,134 @@ namespace Start.Cli.Commands
                 }
             }
 
-            var hosts = env.DetectAgentSkillRoots();
-            var checks = targets.Select(p =>
-            {
-                var dir = env.ResolveProductInstallDir(p);
-                var cmd = HubCommands.FindInstalledCommand(env, p, dir);
-                var installed = Directory.Exists(dir) && !string.IsNullOrEmpty(cmd);
-                var lic = LicenseProbe.Inspect(env, p, dir, cmd);
-                var status = lic.ToDoctorStatus(installed);
+            var persistedShadow = persistedShadowedEntries.Length > 0;
+            var processShadow = processShadowedEntries.Length > 0;
+            var mergedShadowEntries = persistedShadowedEntries
+                .Concat(processShadowedEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            var shadowDetected = persistedShadow || (!pathShadowReordered && processShadow);
 
-                if (fixMode && installed && p.Commercial && (lic.State == "missing" || lic.State == "expired"))
+            object pathShadow = shadowDetected
+                ? (object)new
                 {
-                    issues.Add(new
+                    detected = true,
+                    persistedShadow,
+                    processShadow,
+                    warning = "Legacy .agents\\skills\\*\\scripts PATH entries appear before " + env.LocalBinDir + " and may shadow codyte shims.",
+                    entries = mergedShadowEntries
+                }
+                : (pathShadowReordered && processShadow
+                    ? (object)new
                     {
-                        kind = "license",
-                        id = p.Id,
-                        state = lic.State,
-                        detail = lic.Reason ?? ("License " + lic.State)
+                        detected = false,
+                        persistedShadow = false,
+                        processShadow = true,
+                        note = "User PATH reordered cleanly; restart your terminal so the current process PATH picks up the new order.",
+                        entries = Array.Empty<string>()
+                    }
+                    : new
+                    {
+                        detected = false,
+                        persistedShadow = false,
+                        processShadow = false,
+                        entries = Array.Empty<string>()
                     });
-                    next.Add(lic.State == "missing"
-                        ? "codyte trial " + p.Id
-                        : "codyte license " + p.Id + " --file <path> --apply");
+
+            var hosts = env.DetectAgentSkillRoots();
+
+            // Run latest hub version check concurrently with bounded-parallel CLI license probes
+            var hubLatestTask = offline
+                ? Task.FromResult<string>(null)
+                : Task.Run(() => FetchLatestHubVersionAsync(env));
+
+            var probeResults = new (ProductSpec Product, bool Installed, string Executable, LicenseProbeResult Lic, string Status)[targets.Length];
+            var maxConcurrency = Math.Min(6, Math.Max(2, Environment.ProcessorCount));
+            using (var gate = new SemaphoreSlim(maxConcurrency, maxConcurrency))
+            {
+                var probeTasks = new Task[targets.Length];
+                for (var i = 0; i < targets.Length; i++)
+                {
+                    var idx = i;
+                    var p = targets[idx];
+                    probeTasks[idx] = Task.Run(async () =>
+                    {
+                        await gate.WaitAsync().ConfigureAwait(false);
+                        try
+                        {
+                            var dir = env.ResolveProductInstallDir(p);
+                            var cmd = HubCommands.FindInstalledCommand(env, p, dir);
+                            var installed = Directory.Exists(dir) && !string.IsNullOrEmpty(cmd);
+                            var lic = LicenseProbe.Inspect(env, p, dir, cmd);
+                            var status = lic.ToDoctorStatus(installed);
+                            probeResults[idx] = (p, installed, cmd, lic, status);
+                        }
+                        finally
+                        {
+                            gate.Release();
+                        }
+                    });
+                }
+                Task.WhenAll(probeTasks).GetAwaiter().GetResult();
+            }
+
+            var checks = new object[targets.Length];
+            for (var i = 0; i < targets.Length; i++)
+            {
+                var r = probeResults[i];
+                var p = r.Product;
+                var lic = r.Lic;
+
+                if (r.Installed && p.Commercial)
+                {
+                    if (fixMode && (lic.State == "missing" || lic.State == "expired"))
+                    {
+                        issues.Add(new
+                        {
+                            kind = "license",
+                            id = p.Id,
+                            state = lic.State,
+                            detail = lic.Reason ?? ("License " + lic.State)
+                        });
+                        next.Add(lic.State == "missing"
+                            ? "codyte trial " + p.Id
+                            : "codyte license " + p.Id + " --file <path> --apply");
+                    }
+                    else if (lic.State == "unverified")
+                    {
+                        if (fixMode)
+                        {
+                            issues.Add(new
+                            {
+                                kind = "license",
+                                id = p.Id,
+                                state = lic.State,
+                                detail = lic.Reason ?? "License file present; run a licensed command while online to complete first-run activation."
+                            });
+                        }
+                        next.Add(BuildUnverifiedLicenseNextHint(p));
+                    }
                 }
 
-                return new
+                checks[i] = new
                 {
                     id = p.Id,
-                    installed,
-                    executable = cmd,
+                    installed = r.Installed,
+                    executable = r.Executable,
                     licensed = p.Commercial ? lic.Licensed : null,
                     licenseState = p.Commercial ? lic.State : "not-required",
                     licenseSource = p.Commercial ? lic.Source : null,
                     licenseExpiresAt = p.Commercial ? lic.ExpiresAt : null,
                     licenseReason = p.Commercial ? lic.Reason : null,
-                    status
+                    status = r.Status
                 };
-            }).ToArray();
+            }
 
             var skillsPresent = Catalog.CompanionSkills.ToDictionary(
                 s => s.Id,
                 s => hosts.Values.Any(r => File.Exists(Path.Combine(r, s.Id, "SKILL.md"))));
 
-            var hubLatestVersion = offline
-                ? null
-                : Task.Run(() => FetchLatestHubVersionAsync(env)).GetAwaiter().GetResult();
+            var hubLatestVersion = hubLatestTask.GetAwaiter().GetResult();
             var hubUpdateAvailable = IsNewerVersion(currentHubVersion, hubLatestVersion);
             if (hubUpdateAvailable)
                 next.Add("codyte update --all --apply");
@@ -288,12 +432,12 @@ namespace Start.Cli.Commands
                 next.Add("codyte skills install --apply");
             }
 
-            if (shadowedEntries.Length > 0)
+            if (persistedShadow && !issues.Any(i => i.ToString().Contains("path-shadow", StringComparison.OrdinalIgnoreCase)))
             {
                 issues.Add(new
                 {
                     kind = "path-shadow",
-                    entries = shadowedEntries,
+                    entries = persistedShadowedEntries,
                     detail = "Legacy .agents\\skills\\*\\scripts entries appear before " + env.LocalBinDir + " on PATH."
                 });
             }
@@ -328,6 +472,21 @@ namespace Start.Cli.Commands
                     next = next.Distinct(StringComparer.Ordinal).ToArray()
                 }
             };
+        }
+
+        internal static string BuildUnverifiedLicenseNextHint(ProductSpec p)
+        {
+            if (p == null)
+                return "Run a licensed command while online to complete first-run activation";
+
+            if (string.Equals(p.Id, "revit", StringComparison.OrdinalIgnoreCase))
+                return "revit env (run while online to complete first-run license activation)";
+
+            if (string.Equals(p.Id, "eplan", StringComparison.OrdinalIgnoreCase))
+                return "eplan diag --brief (or eplan archive-inspect <file> while online to complete first-run license activation)";
+
+            var bootVerb = string.IsNullOrWhiteSpace(p.BootVerb) ? "env" : p.BootVerb;
+            return p.Command + " " + bootVerb + " (run while online to complete first-run license activation)";
         }
 
         internal static async Task<string> FetchLatestHubVersionAsync(HubEnvironment env)

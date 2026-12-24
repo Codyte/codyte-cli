@@ -1,3 +1,25 @@
+// ====================== BEGIN NAV INDEX ======================
+// NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+//   L44     225B  class InstallCommand
+//   L49     6.8K  .InstallAsync
+//   L209    2.6K  .EnsureShim
+//   L269    454B  .HasExitCodeMaskingBug
+//   L285    716B  .HasExitCodeMaskingBugContent
+//   L301    839B  .HasRunnableTarget
+//   L323    1.4K  .IsShimBroken
+//   L359    250B  .SendMessageTimeout
+//   L368    342B  .BroadcastEnvironmentChange
+//   L379    1.0K  .FindPathShadowEntries
+//   L400    1.5K  .ReorderPathLocalBinBeforeLegacy
+//   L437    1.5K  .EnsureLocalBinPrioritizedOnUserPath
+//   L475    1.8K  .EnsureUserPathPrioritizesLocalBin
+//   L523    538B  .EnsureLocalBinOnUserPath
+//   L538    1.8K  .EnsureUserPath
+//   L583    477B  .PathListContains
+//   L596    987B  .IsExternalManagedShim
+//   L619    1.5K  .ExtractZipSafe
+// ======================= END NAV INDEX =======================
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -8,6 +30,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -194,9 +217,12 @@ namespace Start.Cli.Commands
             }
 
             var shimPath = Path.Combine(env.LocalBinDir, p.Command + ".cmd");
-            if (File.Exists(shimPath) && IsExternalManagedShim(shimPath, destDir))
+            if (File.Exists(shimPath) &&
+                !IsShimBroken(shimPath) &&
+                !HasExitCodeMaskingBug(shimPath) &&
+                IsExternalManagedShim(shimPath, destDir))
             {
-                // Preserve existing shim pointing to a valid externally managed install (e.g. *_CLI_HOME or ~/.agents/skills).
+                // Preserve existing healthy shim pointing to a valid externally managed install (e.g. *_CLI_HOME or ~/.agents/skills).
                 return shimPath;
             }
 
@@ -210,7 +236,7 @@ namespace Start.Cli.Commands
             {
                 if (File.Exists(exePath))
                 {
-                    File.WriteAllText(shimPath, "@echo off\r\n\"" + exePath + "\" %*\r\n", Encoding.ASCII);
+                    File.WriteAllText(shimPath, "@echo off\r\n\"" + exePath + "\" %*\r\nexit /b %ERRORLEVEL%\r\n", Encoding.ASCII);
                     return shimPath;
                 }
             }
@@ -218,14 +244,14 @@ namespace Start.Cli.Commands
             var cmdInDest = Path.Combine(destDir, p.Command + ".cmd");
             if (File.Exists(cmdInDest))
             {
-                File.WriteAllText(shimPath, "@echo off\r\ncall \"" + cmdInDest + "\" %*\r\n", Encoding.ASCII);
+                File.WriteAllText(shimPath, "@echo off\r\ncall \"" + cmdInDest + "\" %*\r\nexit /b %ERRORLEVEL%\r\n", Encoding.ASCII);
                 return shimPath;
             }
 
             var ps1InScripts = Path.Combine(destDir, "scripts", p.Command + ".ps1");
             if (File.Exists(ps1InScripts))
             {
-                File.WriteAllText(shimPath, "@echo off\r\npwsh -NoProfile -ExecutionPolicy Bypass -File \"" + ps1InScripts + "\" %*\r\n", Encoding.ASCII);
+                File.WriteAllText(shimPath, "@echo off\r\npwsh -NoProfile -ExecutionPolicy Bypass -File \"" + ps1InScripts + "\" %*\r\nexit /b %ERRORLEVEL%\r\n", Encoding.ASCII);
                 return shimPath;
             }
 
@@ -234,10 +260,42 @@ namespace Start.Cli.Commands
             {
                 var bundledPy = Path.Combine(destDir, "python", "python.exe");
                 var pyBin = File.Exists(bundledPy) ? "\"" + bundledPy + "\"" : "python";
-                File.WriteAllText(shimPath, "@echo off\r\n" + pyBin + " \"" + pyInDest + "\" %*\r\n", Encoding.ASCII);
+                File.WriteAllText(shimPath, "@echo off\r\n" + pyBin + " \"" + pyInDest + "\" %*\r\nexit /b %ERRORLEVEL%\r\n", Encoding.ASCII);
                 return shimPath;
             }
             return null;
+        }
+
+        internal static bool HasExitCodeMaskingBug(string shimPath)
+        {
+            if (string.IsNullOrWhiteSpace(shimPath) || !File.Exists(shimPath))
+                return false;
+
+            try
+            {
+                var content = File.ReadAllText(shimPath, Encoding.UTF8);
+                return HasExitCodeMaskingBugContent(content);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static bool HasExitCodeMaskingBugContent(string content)
+        {
+            if (string.IsNullOrWhiteSpace(content))
+                return false;
+
+            // In cmd.exe, `%ERRORLEVEL%` inside a parenthesized block or chained with `& exit /b %ERRORLEVEL%`
+            // on the same line is expanded BEFORE the child command executes, masking non-zero exit codes as 0.
+            if (Regex.IsMatch(content, @"(?i)&\s*exit\s+/b\s+%ERRORLEVEL%", RegexOptions.CultureInvariant))
+                return true;
+
+            if (Regex.IsMatch(content, @"(?is)\([^)]*exit\s+/b\s+%ERRORLEVEL%[^)]*\)", RegexOptions.CultureInvariant))
+                return true;
+
+            return false;
         }
 
         internal static bool HasRunnableTarget(ProductSpec p, string destDir)
@@ -290,6 +348,178 @@ namespace Start.Cli.Commands
             }
         }
 
+        internal static readonly Regex LegacyScriptsPathRx =
+            new Regex(@"(?i)[\\/]\.agents[\\/]skills[\\/][^\\/]+[\\/]scripts[\\/]?$", RegexOptions.CultureInvariant);
+
+        private static readonly IntPtr HwndBroadcast = new IntPtr(0xffff);
+        private const uint WmSettingChange = 0x001A;
+        private const uint SmtoAbortIfHung = 0x0002;
+
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessageTimeout(
+            IntPtr hWnd,
+            uint msg,
+            UIntPtr wParam,
+            string lParam,
+            uint fuFlags,
+            uint uTimeout,
+            out UIntPtr lpdwResult);
+
+        internal static void BroadcastEnvironmentChange()
+        {
+            if (!OperatingSystem.IsWindows())
+                return;
+            try
+            {
+                SendMessageTimeout(HwndBroadcast, WmSettingChange, UIntPtr.Zero, "Environment", SmtoAbortIfHung, 1000, out _);
+            }
+            catch { }
+        }
+
+        internal static string[] FindPathShadowEntries(string pathValue, string localBinDir)
+        {
+            if (string.IsNullOrWhiteSpace(pathValue) || string.IsNullOrWhiteSpace(localBinDir))
+                return Array.Empty<string>();
+
+            var segments = pathValue.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                .Select(seg => seg.Trim())
+                .Where(seg => seg.Length > 0)
+                .ToArray();
+            var normalizedLocalBin = localBinDir.Trim().TrimEnd('\\', '/');
+            var localBinIndex = Array.FindIndex(segments, seg =>
+                string.Equals(seg.TrimEnd('\\', '/'), normalizedLocalBin, StringComparison.OrdinalIgnoreCase));
+
+            return segments
+                .Select((seg, idx) => (seg, idx))
+                .Where(x => LegacyScriptsPathRx.IsMatch(x.seg) && (localBinIndex < 0 || x.idx < localBinIndex))
+                .Select(x => x.seg)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+
+        internal static bool ReorderPathLocalBinBeforeLegacy(string pathValue, string localBinDir, out string updatedPath)
+        {
+            updatedPath = pathValue ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(localBinDir))
+                return false;
+
+            var trimmedBin = localBinDir.Trim();
+            var normBin = trimmedBin.TrimEnd('\\', '/');
+            if (string.IsNullOrEmpty(normBin))
+                return false;
+
+            var segments = (pathValue ?? string.Empty)
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                .Select(seg => seg.Trim())
+                .Where(seg => seg.Length > 0)
+                .ToList();
+
+            var firstLegacyIdx = segments.FindIndex(seg => LegacyScriptsPathRx.IsMatch(seg));
+            if (firstLegacyIdx < 0)
+                return false;
+
+            var localBinIdx = segments.FindIndex(seg =>
+                string.Equals(seg.TrimEnd('\\', '/'), normBin, StringComparison.OrdinalIgnoreCase));
+            if (localBinIdx >= 0 && localBinIdx < firstLegacyIdx)
+                return false;
+
+            segments.RemoveAll(seg =>
+                string.Equals(seg.TrimEnd('\\', '/'), normBin, StringComparison.OrdinalIgnoreCase));
+            var insertIdx = segments.FindIndex(seg => LegacyScriptsPathRx.IsMatch(seg));
+            if (insertIdx < 0)
+                insertIdx = 0;
+            segments.Insert(insertIdx, trimmedBin);
+
+            updatedPath = string.Join(";", segments);
+            return true;
+        }
+
+        internal static bool EnsureLocalBinPrioritizedOnUserPath(HubEnvironment env, out string error)
+        {
+            error = null;
+            if (env == null || string.IsNullOrWhiteSpace(env.LocalBinDir))
+            {
+                error = "LocalBinDir is not configured.";
+                return false;
+            }
+
+            if (env.GetUserPath != null || env.SetUserPath != null)
+            {
+                if (env.GetUserPath == null || env.SetUserPath == null)
+                {
+                    error = "Both GetUserPath and SetUserPath delegates are required for custom User PATH repair.";
+                    return false;
+                }
+                return EnsureUserPathPrioritizesLocalBin(
+                    env.LocalBinDir,
+                    out error,
+                    getUserPath: env.GetUserPath,
+                    setUserPath: env.SetUserPath,
+                    getProcessPath: () => env.GetEnv("PATH"),
+                    setProcessPath: _ => { },
+                    broadcastChange: env.BroadcastPathChange ?? (() => { }));
+            }
+
+            if (env.IsDefaultLocalBin && OperatingSystem.IsWindows())
+            {
+                return EnsureUserPathPrioritizesLocalBin(
+                    env.LocalBinDir,
+                    out error,
+                    broadcastChange: env.BroadcastPathChange ?? BroadcastEnvironmentChange);
+            }
+
+            error = "Cannot persist User PATH in non-default or non-Windows environment.";
+            return false;
+        }
+
+        internal static bool EnsureUserPathPrioritizesLocalBin(
+            string binDir,
+            out string error,
+            Func<string> getUserPath = null,
+            Action<string> setUserPath = null,
+            Func<string> getProcessPath = null,
+            Action<string> setProcessPath = null,
+            Action broadcastChange = null)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(binDir))
+            {
+                error = "binDir is empty.";
+                return false;
+            }
+
+            var readUser = getUserPath ?? (() => Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User));
+            var writeUser = setUserPath ?? (v => Environment.SetEnvironmentVariable("Path", v, EnvironmentVariableTarget.User));
+            var readProc = getProcessPath ?? (() => Environment.GetEnvironmentVariable("Path"));
+            var writeProc = setProcessPath ?? (v => Environment.SetEnvironmentVariable("Path", v));
+            var notify = broadcastChange ?? (setUserPath == null ? (Action)BroadcastEnvironmentChange : () => { });
+
+            try
+            {
+                var userPath = readUser() ?? string.Empty;
+                if (!ReorderPathLocalBinBeforeLegacy(userPath, binDir, out var updatedUserPath))
+                    return false;
+
+                writeUser(updatedUserPath);
+                notify();
+
+                try
+                {
+                    var procPath = readProc() ?? string.Empty;
+                    if (ReorderPathLocalBinBeforeLegacy(procPath, binDir, out var updatedProcPath))
+                        writeProc(updatedProcPath);
+                }
+                catch { }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
         internal static bool EnsureLocalBinOnUserPath(HubEnvironment env)
         {
             if (env == null || string.IsNullOrWhiteSpace(env.LocalBinDir))
@@ -333,6 +563,8 @@ namespace Start.Cli.Commands
                     ? trimmedBin
                     : userPath.TrimEnd(';') + ";" + trimmedBin;
                 writeUser(updated);
+                if (setUserPath == null)
+                    BroadcastEnvironmentChange();
                 userAdded = true;
             }
 

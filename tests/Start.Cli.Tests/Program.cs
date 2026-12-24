@@ -1,68 +1,71 @@
 // ====================== BEGIN NAV INDEX ======================
 // NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-//   L86     150B  class MockHttpHandler
-//   L89     109B  .MockHttpHandler
-//   L90     186B  .SendAsync
-//   L94     113B  class Program
-//   L99     8.7K  .Main
-//   L196    427B  .RunAsync
-//   L211    144B  .Assert
-//   L216    1.4K  .CreateSandbox
-//   L240    158B  .Cleanup
-//   L245    647B  .MakeZip
-//   L262    1.1K  .TestHelpAndSchemasAsync
-//   L284    974B  .TestSkillsInfoRoiAsync
-//   L302    825B  .TestDetectSandboxAsync
-//   L319    481B  .TestInstallDryRunAsync
-//   L331    2.0K  .TestInstallApplyAndShaGuardAsync
-//   L369    771B  .TestZipSlipGuardAsync
-//   L386    5.9K  .TestTrialLoopbackAsync
-//   L468    2.1K  .TestLicenseFileAndPickupAsync
-//   L509    2.5K  .TestSkillsInstallAndSyncAsync
-//   L550    5.4K  .TestInstallAutoSkillSyncAsync
-//   L636    5.3K  .TestSkillsSyncCanonical5HostsAsync
-//   L709    2.0K  .TestTempSandboxGuardAsync
-//   L745    559B  .TestProjNotInstalledAsync
-//   L759    821B  .TestDoctorAsync
-//   L777    2.6K  .TestMcpProtocolAsync
-//   L825    1.3K  .TestMcpCliDetectAsync
-//   L851    4.4K  .TestMcpCliDaemonAndRunPipeAsync
-//   L929    4.9K  .TestMcpCliBatchProportionalAsync
-//   L1021   1.1K  .TestUtf8SubprocessIoAsync
-//   L1036   3.9K  .TestA1AssemblyVersionAndWorkerDiagnosticsAsync
-//   L1099   6.9K  .TestA2DaemonExecDeadlineNoRetryAndRecoveryAsync
-//   L1212   2.8K  .TestA5BenchShimVsDaemonAsync
-//   L1258   6.4K  .TestPathSafetyAndUniversalUpdateAsync
-//   L1351   8.1K  .TestProfileAndMcpReadOnlyGuardAsync
-//   L1493   5.9K  .TestTraceMockedProjAndTiaAsync
-//   L1596   3.4K  .TestFeedbackRedactionAsync
-//   L1645    10K  .TestA4RequestTrackingAndUnknownRequestAsync
-//   L1803   7.5K  .TestA5AllowedClisEnforcementAsync
-//   L1933   170B  .TestA6TraceCapabilitiesAndBenchParityAsync
-//   L1938   6.8K  Part 1: trace capability selection, WinCC Classic, approvedSources, un
-//   L2035   5.0K  Part 2: bench direct-exe vs shim-ps1 vs daemon + semantic JSON & targe
-//   L2102   1.7K  .TestProjCmdExitCodePropagationAsync
-//   L2138   4.3K  .TestEplanCatalogAndDetectionAsync
-//   L2210   6.6K  .TestIgnitionAndTwincatCatalogAndDetectionAsync
-//   L2305   2.6K  .TestSelfUpdateLockedExeRenameAsideAsync
-//   L2349   7.5K  .TestMcpCliBatchAutoDaemonAsync
-//   L2485   4.7K  .TestMcpCliBatchCrossCliParallelAndOrderAsync
-//   L2576   315B  .MakeMockTwoLineLic
-//   L2583   6.0K  .TestDoctorLicenseStatesAsync
-//   L2673   7.3K  .TestMcpResourcesCachingAsync
-//   L2778   8.1K  .TestMcpAutoInjectTargetAsync
-//   L2916   4.2K  .TestHubTelemetryRotationAndBenchTableAsync
-//   L2986   4.7K  .TestMcpCliBatchHostAwareMaxBytesAsync
-//   L3062   4.5K  .TestMcpCliBatchTruncatorShownBytesInvariantAsync
-//   L3139   7.3K  .TestMcpShimOnlyVerbsBypassDaemonAsync
-//   L3268   7.5K  .TestEnsureShimCommercialZipLayoutAsync
-//   L3381   5.8K  .TestMenuTreeNonTtyAndUninstallAsync
-//   L3467   3.6K  .TestEnsureUserPathIdempotentAndSandboxedAsync
-//   L3533   6.9K  .TestDoctorFixRepairsAndIdempotencyAsync
-//   L3636   4.9K  .TestDoctorLatestVersionCheckAsync
-//   L3715   3.4K  .TestB1WriteLicenseFileAlternateInstallDirAsync
-//   L3769   9.2K  .TestB2UpdateVersionDetectionSemVerAndErrorDetailAsync
-//   L3899   5.4K  .TestB3DoctorPathShadowAndLicenseProbeVersionJsonAsync
+//   L89     150B  class MockHttpHandler
+//   L92     109B  .MockHttpHandler
+//   L93     186B  .SendAsync
+//   L97     113B  class Program
+//   L102    9.1K  .Main
+//   L202    427B  .RunAsync
+//   L217    144B  .Assert
+//   L222    1.4K  .CreateSandbox
+//   L246    158B  .Cleanup
+//   L251    647B  .MakeZip
+//   L268    1.1K  .TestHelpAndSchemasAsync
+//   L290    974B  .TestSkillsInfoRoiAsync
+//   L308    825B  .TestDetectSandboxAsync
+//   L325    481B  .TestInstallDryRunAsync
+//   L337    2.0K  .TestInstallApplyAndShaGuardAsync
+//   L375    771B  .TestZipSlipGuardAsync
+//   L392    5.9K  .TestTrialLoopbackAsync
+//   L474    2.1K  .TestLicenseFileAndPickupAsync
+//   L515    2.5K  .TestSkillsInstallAndSyncAsync
+//   L556    5.4K  .TestInstallAutoSkillSyncAsync
+//   L642    5.3K  .TestSkillsSyncCanonical5HostsAsync
+//   L715    2.0K  .TestTempSandboxGuardAsync
+//   L751    559B  .TestProjNotInstalledAsync
+//   L765    821B  .TestDoctorAsync
+//   L783    2.6K  .TestMcpProtocolAsync
+//   L831    1.3K  .TestMcpCliDetectAsync
+//   L857    4.4K  .TestMcpCliDaemonAndRunPipeAsync
+//   L935    4.9K  .TestMcpCliBatchProportionalAsync
+//   L1027   1.1K  .TestUtf8SubprocessIoAsync
+//   L1042   3.9K  .TestA1AssemblyVersionAndWorkerDiagnosticsAsync
+//   L1105   6.9K  .TestA2DaemonExecDeadlineNoRetryAndRecoveryAsync
+//   L1218   2.8K  .TestA5BenchShimVsDaemonAsync
+//   L1264   6.4K  .TestPathSafetyAndUniversalUpdateAsync
+//   L1357   8.1K  .TestProfileAndMcpReadOnlyGuardAsync
+//   L1499   5.9K  .TestTraceMockedProjAndTiaAsync
+//   L1602   3.4K  .TestFeedbackRedactionAsync
+//   L1651    10K  .TestA4RequestTrackingAndUnknownRequestAsync
+//   L1809   7.5K  .TestA5AllowedClisEnforcementAsync
+//   L1939   170B  .TestA6TraceCapabilitiesAndBenchParityAsync
+//   L1944   6.8K  Part 1: trace capability selection, WinCC Classic, approvedSources, un
+//   L2041   5.0K  Part 2: bench direct-exe vs shim-ps1 vs daemon + semantic JSON & targe
+//   L2108   1.7K  .TestProjCmdExitCodePropagationAsync
+//   L2144   4.3K  .TestEplanCatalogAndDetectionAsync
+//   L2216   6.6K  .TestIgnitionAndTwincatCatalogAndDetectionAsync
+//   L2311   2.6K  .TestSelfUpdateLockedExeRenameAsideAsync
+//   L2355   7.5K  .TestMcpCliBatchAutoDaemonAsync
+//   L2491   4.7K  .TestMcpCliBatchCrossCliParallelAndOrderAsync
+//   L2582   315B  .MakeMockTwoLineLic
+//   L2589   6.0K  .TestDoctorLicenseStatesAsync
+//   L2679   7.3K  .TestMcpResourcesCachingAsync
+//   L2784   8.1K  .TestMcpAutoInjectTargetAsync
+//   L2922   4.2K  .TestHubTelemetryRotationAndBenchTableAsync
+//   L2992   4.7K  .TestMcpCliBatchHostAwareMaxBytesAsync
+//   L3068   4.5K  .TestMcpCliBatchTruncatorShownBytesInvariantAsync
+//   L3145   7.3K  .TestMcpShimOnlyVerbsBypassDaemonAsync
+//   L3274   7.5K  .TestEnsureShimCommercialZipLayoutAsync
+//   L3387   5.8K  .TestMenuTreeNonTtyAndUninstallAsync
+//   L3473   3.6K  .TestEnsureUserPathIdempotentAndSandboxedAsync
+//   L3539   6.9K  .TestDoctorFixRepairsAndIdempotencyAsync
+//   L3642   4.9K  .TestDoctorLatestVersionCheckAsync
+//   L3721   3.4K  .TestB1WriteLicenseFileAlternateInstallDirAsync
+//   L3775   9.2K  .TestB2UpdateVersionDetectionSemVerAndErrorDetailAsync
+//   L3905   5.5K  .TestB3DoctorPathShadowAndLicenseProbeVersionJsonAsync
+//   L3982   4.7K  .TestP1CmdShimExitCodePropagationAndRefreshAsync
+//   L4051   6.6K  .TestP1DoctorPathShadowReorderAsync
+//   L4147   2.9K  .TestP2DoctorParallelProbesAndUnverifiedNextAsync
 // ======================= END NAV INDEX =======================
 
 using System;
@@ -188,6 +191,9 @@ namespace Start.Cli.Tests
             await RunAsync("B1_WriteLicenseFile_RespectsDetectedAlternateInstallDir_AndFallback", TestB1WriteLicenseFileAlternateInstallDirAsync);
             await RunAsync("B2_UpdateCommand_VersionDetection_SemVerUpToDate_And_ErrorDetail", TestB2UpdateVersionDetectionSemVerAndErrorDetailAsync);
             await RunAsync("B3_DoctorPathShadow_And_LicenseProbeVersionJson", TestB3DoctorPathShadowAndLicenseProbeVersionJsonAsync);
+            await RunAsync("P1_1_CmdShim_ExitCodePropagation_And_StaleShimRefresh", TestP1CmdShimExitCodePropagationAndRefreshAsync);
+            await RunAsync("P1_2_DoctorFix_PathShadowReorder_DryRunApplyAndError", TestP1DoctorPathShadowReorderAsync);
+            await RunAsync("P2_DoctorParallelProbes_And_UnverifiedLicenseNext", TestP2DoctorParallelProbesAndUnverifiedNextAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -3959,13 +3965,234 @@ namespace Start.Cli.Tests
                     Assert(ps.GetProperty("entries")[0].GetString() == legacyScripts, "pathShadow.entries lists shadowing path");
                 }
 
-                // 4. No pathShadow when .local\bin appears BEFORE legacy .agents\skills\*\scripts
+                // 4. No pathShadow when .local\bin appears BEFORE legacy .agents\skills\*\scripts (stabilized object shape)
                 env.GetEnv = k => k == "PATH" ? env.LocalBinDir + ";" + legacyScripts + @";C:\Windows\System32" : null;
                 var cleanShadowRes = HubCommands.Doctor(env, new[] { "--offline" });
                 using (var doc = JsonDocument.Parse(HubCommands.Serialize(cleanShadowRes.Payload)))
                 {
-                    Assert(doc.RootElement.GetProperty("pathShadow").ValueKind == JsonValueKind.Null,
-                        "doctor must report pathShadow=null when localBin precedes legacy scripts");
+                    var ps = doc.RootElement.GetProperty("pathShadow");
+                    Assert(ps.ValueKind == JsonValueKind.Object && !ps.GetProperty("detected").GetBoolean() && ps.GetProperty("entries").GetArrayLength() == 0,
+                        "doctor must report pathShadow={detected:false,entries:[]} when localBin precedes legacy scripts");
+                }
+            }
+            finally { Cleanup(root); }
+            return Task.CompletedTask;
+        }
+
+        private static Task TestP1CmdShimExitCodePropagationAndRefreshAsync()
+        {
+            // 1. Detect broken parenthesized `& exit /b %ERRORLEVEL%` pattern vs clean template
+            var brokenShimBody = "@echo off\r\nif exist \"C:\\foo\\bar.exe\" (\"C:\\foo\\bar.exe\" %* & exit /b %ERRORLEVEL%)\r\n";
+            Assert(InstallCommand.HasExitCodeMaskingBugContent(brokenShimBody),
+                "HasExitCodeMaskingBugContent detects parenthesized & exit /b %ERRORLEVEL%");
+            var cleanShimBody = "@echo off\r\n\"C:\\foo\\bar.exe\" %*\r\nexit /b %ERRORLEVEL%\r\n";
+            Assert(!InstallCommand.HasExitCodeMaskingBugContent(cleanShimBody),
+                "HasExitCodeMaskingBugContent accepts clean non-parenthesized exit /b %ERRORLEVEL%");
+
+            if (!OperatingSystem.IsWindows())
+                return Task.CompletedTask;
+
+            var env = CreateSandbox(out var root);
+            try
+            {
+                // 2. Real .cmd shim generated by EnsureShim pointing to a test script returning exit codes 0, 1, 2, 3
+                var cadSpec = Catalog.FindProduct("cad");
+                var cadDest = Path.Combine(env.InstallRoot, cadSpec.InstallFolder);
+                Directory.CreateDirectory(cadDest);
+                var targetCmd = Path.Combine(cadDest, "cad.cmd");
+                File.WriteAllText(targetCmd, "@echo off\r\nexit /b %1\r\n", Encoding.ASCII);
+
+                var shimPath = InstallCommand.EnsureShim(env, cadSpec, cadDest);
+                Assert(!string.IsNullOrEmpty(shimPath) && File.Exists(shimPath), "EnsureShim created cad.cmd");
+                Assert(!InstallCommand.HasExitCodeMaskingBug(shimPath), "Generated shim has no exit-code masking bug");
+
+                foreach (var expectedCode in new[] { 0, 1, 2, 3 })
+                {
+                    var res = HubEnvironment.DefaultRunProcess("cmd.exe", new[] { "/c", shimPath, expectedCode.ToString(System.Globalization.CultureInfo.InvariantCulture) }, cadDest);
+                    Assert(res.ExitCode == expectedCode,
+                        "Generated .cmd shim must propagate exact exit code " + expectedCode + ", got " + res.ExitCode);
+                }
+
+                // 3. Stale shim with broken `& exit /b %ERRORLEVEL%` -> doctor --fix plans, --fix --apply refreshes
+                var staleBody = "@echo off\r\nif exist \"" + targetCmd + "\" (call \"" + targetCmd + "\" %* & exit /b %ERRORLEVEL%)\r\n";
+                File.WriteAllText(shimPath, staleBody, Encoding.ASCII);
+                Assert(InstallCommand.HasExitCodeMaskingBug(shimPath), "Stale shim flagged by HasExitCodeMaskingBug");
+
+                // Confirm broken pattern actually masks non-zero exit code in cmd.exe
+                var brokenRun = HubEnvironment.DefaultRunProcess("cmd.exe", new[] { "/c", shimPath, "2" }, cadDest);
+                Assert(brokenRun.ExitCode == 0, "Sanity check: broken parenthesized shim masks exit code 2 as 0 in cmd.exe");
+
+                env.GetEnv = k => k == "PATH" ? env.LocalBinDir + @";C:\Windows\System32" : null;
+                var dryRes = HubCommands.Doctor(env, new[] { "cad", "--fix", "--offline" });
+                Assert(dryRes.ExitCode == 0, "doctor --fix dry-run exit 0");
+                var dryJson = HubCommands.Serialize(dryRes.Payload);
+                Assert(dryJson.Contains("stale-shim-exit-code") && dryJson.Contains("\"status\":\"planned\""),
+                    "doctor --fix dry-run plans stale-shim-exit-code refresh: " + dryJson);
+                Assert(File.ReadAllText(shimPath, Encoding.ASCII) == staleBody, "dry-run must not modify stale shim");
+
+                var applyRes = HubCommands.Doctor(env, new[] { "cad", "--fix", "--apply", "--offline" });
+                Assert(applyRes.ExitCode == 0, "doctor --fix --apply exit 0");
+                var applyJson = HubCommands.Serialize(applyRes.Payload);
+                Assert(applyJson.Contains("stale-shim-exit-code") && applyJson.Contains("\"status\":\"fixed\""),
+                    "doctor --fix --apply records regenerated shim in fixed: " + applyJson);
+                Assert(!InstallCommand.HasExitCodeMaskingBug(shimPath), "Regenerated shim is clean");
+
+                foreach (var expectedCode in new[] { 0, 1, 2, 3 })
+                {
+                    var res = HubEnvironment.DefaultRunProcess("cmd.exe", new[] { "/c", shimPath, expectedCode.ToString(System.Globalization.CultureInfo.InvariantCulture) }, cadDest);
+                    Assert(res.ExitCode == expectedCode,
+                        "Regenerated .cmd shim must propagate exact exit code " + expectedCode + ", got " + res.ExitCode);
+                }
+            }
+            finally { Cleanup(root); }
+            return Task.CompletedTask;
+        }
+
+        private static Task TestP1DoctorPathShadowReorderAsync()
+        {
+            var binDir = @"C:\Users\<demo>\.local\bin";
+            var leg1 = @"C:\Users\<demo>\.agents\skills\tia\scripts";
+            var leg2 = @"C:\Users\<demo>\.agents\skills\cad\scripts";
+            var leg3 = @"C:\Users\<demo>\.agents\skills\solid\scripts";
+            var leg4 = @"C:\Users\<demo>\.agents\skills\revit\scripts";
+
+            // 1. Pure unit tests on ReorderPathLocalBinBeforeLegacy
+            var shadowedUserPath = @"C:\Tools;" + leg1 + ";" + leg2 + ";" + leg3 + ";" + leg4 + ";" + binDir;
+            var changed = InstallCommand.ReorderPathLocalBinBeforeLegacy(shadowedUserPath, binDir, out var reorderedPath);
+            Assert(changed, "ReorderPathLocalBinBeforeLegacy returns true when legacy entries precede .local\\bin");
+            var parts = reorderedPath.Split(';');
+            var newBinIdx = Array.FindIndex(parts, p => string.Equals(p, binDir, StringComparison.OrdinalIgnoreCase));
+            var newFirstLegIdx = Array.FindIndex(parts, p => InstallCommand.LegacyScriptsPathRx.IsMatch(p));
+            Assert(newBinIdx >= 0 && newFirstLegIdx > newBinIdx,
+                "Reordered PATH places .local\\bin before all legacy .agents\\skills\\*\\scripts entries: " + reorderedPath);
+            Assert(InstallCommand.FindPathShadowEntries(reorderedPath, binDir).Length == 0,
+                "Reordered PATH has 0 shadow entries");
+
+            // Already-clean PATH -> no change
+            var alreadyCleanChanged = InstallCommand.ReorderPathLocalBinBeforeLegacy(reorderedPath, binDir, out var unchangedPath);
+            Assert(!alreadyCleanChanged && unchangedPath == reorderedPath,
+                "ReorderPathLocalBinBeforeLegacy is idempotent on already-clean PATH");
+
+            // No legacy entries -> no change
+            var noLegacyChanged = InstallCommand.ReorderPathLocalBinBeforeLegacy(@"C:\Tools;" + binDir, binDir, out _);
+            Assert(!noLegacyChanged, "ReorderPathLocalBinBeforeLegacy returns false when no legacy entries exist");
+
+            // 2. End-to-end doctor --fix (dry-run vs --apply vs write error)
+            var env = CreateSandbox(out var root);
+            try
+            {
+                var s1 = Path.Combine(env.UserProfileDir, ".agents", "skills", "tia", "scripts");
+                var s2 = Path.Combine(env.UserProfileDir, ".agents", "skills", "cad", "scripts");
+                var initialUserPath = @"C:\Tools;" + s1 + ";" + s2 + ";" + env.LocalBinDir;
+                var mockUserPath = initialUserPath;
+                var mockProcessPath = initialUserPath + @";C:\Windows\System32";
+                var broadcastCount = 0;
+
+                env.GetEnv = k => k == "PATH" ? mockProcessPath : null;
+                env.GetUserPath = () => mockUserPath;
+                env.SetUserPath = v => mockUserPath = v;
+                env.BroadcastPathChange = () => broadcastCount++;
+
+                // A) Dry-run: plans reorder-user-path, does NOT mutate User PATH
+                var dryRes = HubCommands.Doctor(env, new[] { "--fix", "--offline" });
+                Assert(dryRes.ExitCode == 0, "doctor --fix dry-run exit 0");
+                Assert(mockUserPath == initialUserPath && broadcastCount == 0, "dry-run must not modify User PATH or broadcast");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(dryRes.Payload)))
+                {
+                    var r = doc.RootElement;
+                    Assert(r.GetProperty("dryRun").GetBoolean(), "dryRun=true");
+                    Assert(!r.GetProperty("pathFixed").GetBoolean(), "dryRun pathFixed=false");
+                    Assert(r.GetProperty("pathShadow").GetProperty("detected").GetBoolean(), "dryRun pathShadow.detected=true");
+                    Assert(r.GetProperty("pathShadow").GetProperty("persistedShadow").GetBoolean(), "dryRun persistedShadow=true");
+                    Assert(HubCommands.Serialize(dryRes.Payload).Contains("reorder-user-path"), "dryRun plans reorder-user-path");
+                }
+
+                // B) Apply: reorders User PATH, broadcasts WM_SETTINGCHANGE, sets pathFixed=true & restartTerminalRequired=true
+                var applyRes = HubCommands.Doctor(env, new[] { "--fix", "--apply", "--offline" });
+                Assert(applyRes.ExitCode == 0, "doctor --fix --apply exit 0");
+                Assert(broadcastCount == 1, "doctor --fix --apply broadcasts WM_SETTINGCHANGE once");
+                Assert(InstallCommand.FindPathShadowEntries(mockUserPath, env.LocalBinDir).Length == 0,
+                    "Persisted User PATH has 0 shadow entries after --fix --apply: " + mockUserPath);
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(applyRes.Payload)))
+                {
+                    var r = doc.RootElement;
+                    Assert(!r.GetProperty("dryRun").GetBoolean(), "dryRun=false");
+                    Assert(r.GetProperty("pathFixed").GetBoolean(), "pathFixed=true");
+                    Assert(r.GetProperty("restartTerminalRequired").GetBoolean(), "restartTerminalRequired=true");
+                    var ps = r.GetProperty("pathShadow");
+                    Assert(!ps.GetProperty("detected").GetBoolean(), "pathShadow.detected=false after User PATH reorder");
+                    Assert(!ps.GetProperty("persistedShadow").GetBoolean(), "pathShadow.persistedShadow=false after reorder");
+                    Assert(ps.GetProperty("processShadow").GetBoolean(), "pathShadow.processShadow=true until terminal restart");
+                    var fixedJson = HubCommands.Serialize(applyRes.Payload);
+                    Assert(fixedJson.Contains("reorder-user-path") && fixedJson.Contains("\"status\":\"fixed\""),
+                        "fixed list records reorder-user-path");
+                }
+
+                // C) Write failure emits clear error in issues (never silently empty)
+                mockUserPath = initialUserPath;
+                env.SetUserPath = _ => throw new UnauthorizedAccessException("Registry write denied");
+                var failRes = HubCommands.Doctor(env, new[] { "--fix", "--apply", "--offline" });
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(failRes.Payload)))
+                {
+                    var r = doc.RootElement;
+                    Assert(!r.GetProperty("pathFixed").GetBoolean(), "failed write sets pathFixed=false");
+                    var json = HubCommands.Serialize(failRes.Payload);
+                    Assert(json.Contains("Registry write denied"), "failed write reports error detail in issues: " + json);
+                }
+            }
+            finally { Cleanup(root); }
+            return Task.CompletedTask;
+        }
+
+        private static Task TestP2DoctorParallelProbesAndUnverifiedNextAsync()
+        {
+            var env = CreateSandbox(out var root);
+            try
+            {
+                // Install 4 commercial CLIs with unverified local .lic files and a 150ms simulated probe delay each
+                var ids = new[] { "revit", "eplan", "cad", "solid" };
+                foreach (var id in ids)
+                {
+                    var spec = Catalog.FindProduct(id);
+                    var dir = Path.Combine(env.InstallRoot, spec.InstallFolder);
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir, spec.Command + ".exe"), "MOCK");
+                    File.WriteAllText(Path.Combine(dir, spec.LicFileName), "opaque-unverified-license", Encoding.UTF8);
+                }
+
+                env.GetEnv = k => k == "PATH" ? env.LocalBinDir + @";C:\Windows\System32" : null;
+                env.RunProcess = (file, procArgs, cwd) =>
+                {
+                    Thread.Sleep(150);
+                    return new ProcessResult { ExitCode = 1, StdOut = "" };
+                };
+
+                var sw = Stopwatch.StartNew();
+                var res = HubCommands.Doctor(env, new[] { "--offline" });
+                sw.Stop();
+                Assert(res.ExitCode == 0, "parallel doctor --offline exit 0");
+
+                var json = HubCommands.Serialize(res.Payload);
+                Assert(Encoding.UTF8.GetByteCount(json) <= CliOutputGuard.AntigravityMaxBytes,
+                    "doctor payload with unverified next hints <= 9.5 KB");
+
+                using (var doc = JsonDocument.Parse(json))
+                {
+                    var clis = doc.RootElement.GetProperty("clis");
+                    Assert(clis.GetArrayLength() == Catalog.Products.Length, "clis array matches Catalog.Products length");
+                    for (var i = 0; i < Catalog.Products.Length; i++)
+                    {
+                        Assert(clis[i].GetProperty("id").GetString() == Catalog.Products[i].Id,
+                            "parallel doctor preserves deterministic catalog order at index " + i);
+                    }
+
+                    var nextList = new List<string>();
+                    foreach (var item in doc.RootElement.GetProperty("next").EnumerateArray())
+                        nextList.Add(item.GetString() ?? string.Empty);
+                    Assert(nextList.Exists(s => s.Contains("revit env")),
+                        "unverified revit license emits actionable 'revit env' next hint: " + string.Join(" | ", nextList));
+                    Assert(nextList.Exists(s => s.Contains("eplan diag") || s.Contains("eplan archive-inspect")),
+                        "unverified eplan license emits actionable eplan next hint: " + string.Join(" | ", nextList));
                 }
             }
             finally { Cleanup(root); }

@@ -1,17 +1,17 @@
 // ====================== BEGIN NAV INDEX ======================
 // NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
 //   L37     276B  class UpdateCommand
-//   L42      14K  .UpdateAsync
-//   L364    329B  .CleanupStaleExeBackups
-//   L376    6.2K  .TryMoveLockedExeAside
-//   L522    528B  .NormalizeVersion
-//   L538    635B  .IsUpToDate
-//   L554    1.2K  .DetectInstalledVersion
-//   L587    747B  .static
-//   L599    1.4K  .ParseVersionFromCliOutput
-//   L630    1.1K  .BuildBoundedErrorDetail
-//   L661    473B  .WriteInstalledMeta
-//   L672    1.2K  .static
+//   L42      15K  .UpdateAsync
+//   L370    329B  .CleanupStaleExeBackups
+//   L382    6.5K  .TryMoveLockedExeAside
+//   L534    528B  .NormalizeVersion
+//   L550    635B  .IsUpToDate
+//   L566    1.2K  .DetectInstalledVersion
+//   L599    747B  .static
+//   L611    1.4K  .ParseVersionFromCliOutput
+//   L642    1.1K  .BuildBoundedErrorDetail
+//   L673    473B  .WriteInstalledMeta
+//   L684    1.2K  .static
 // ======================= END NAV INDEX =======================
 
 using System;
@@ -196,6 +196,12 @@ namespace Start.Cli.Commands
                     }
                     else
                     {
+                        if (apply)
+                        {
+                            var shimCmd = Path.Combine(env.LocalBinDir, p.Command + ".cmd");
+                            if (InstallCommand.HasExitCodeMaskingBug(shimCmd))
+                                HubCommands.EnsureShim(env, p, dir);
+                        }
                         results.Add(new
                         {
                             id = p.Id,
@@ -431,6 +437,12 @@ namespace Start.Cli.Commands
 
                 if (IsUpToDate(currentVer, latestVer) || (string.IsNullOrWhiteSpace(currentVer) && shaMatches))
                 {
+                    if (apply)
+                    {
+                        var shimCmd = Path.Combine(env.LocalBinDir, p.Command + ".cmd");
+                        if (InstallCommand.HasExitCodeMaskingBug(shimCmd))
+                            HubCommands.EnsureShim(env, p, dir);
+                    }
                     return (new
                     {
                         id = p.Id,
