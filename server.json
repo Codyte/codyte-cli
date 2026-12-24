@@ -13,15 +13,9 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Codyte/codyte-cli/releases/download/v0.8.3/codyte-cli-0.8.3-win-x64.zip",
+      "identifier": "https://github.com/Codyte/codyte-cli/releases/download/v0.8.3/codyte-mcp-0.8.3-win-x64.mcpb",
       "version": "0.8.3",
-      "fileSha256": "aba6a7aa1e8347dcaceed70ffb5b4504bc493d709f5ab09bdf0afaf08f12b358",
-      "packageArguments": [
-        {
-          "type": "positional",
-          "value": "mcp"
-        }
-      ],
+      "fileSha256": "4b659bc35b7b2feccbd46d68b7d078eeaec2029f1cf8a23d7d11a80bf0125a87",
       "transport": {
         "type": "stdio"
       }
