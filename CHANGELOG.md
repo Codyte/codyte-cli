@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.8.5 - 2026-12-24
+- **Hub reliability fixes:** Preserved `.cmd` exit codes, repaired User PATH shadowing, parallelized `codyte doctor` probes and added unverified-license hints.
+
 ## 0.8.4 - 2026-12-24
 - **Trial & license install-path fixes (`codyte trial` / `codyte license`):** Added Chromium Private Network Access CORS headers (`Access-Control-Allow-Private-Network: true`) and stderr prompt output for browser callbacks, and resolved `.lic` destination via `ResolveLicenseDestination` so alternate install directories receive the license file.
 - **`codyte update` JSON, SemVer & diagnostics parity:** Invoked per-CLI updater scripts with `-ExecutionPolicy Bypass ... --json`, normalized SemVer comparisons (`IsUpToDate`, `DetectInstalledVersion` via `--version`), and returned bounded `detail` output (`BuildBoundedErrorDetail`) on failed updates.
