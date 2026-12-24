@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.4 - 2026-12-24
+- **Trial & license install-path fixes (`codyte trial` / `codyte license`):** Added Chromium Private Network Access CORS headers (`Access-Control-Allow-Private-Network: true`) and stderr prompt output for browser callbacks, and resolved `.lic` destination via `ResolveLicenseDestination` so alternate install directories receive the license file.
+- **`codyte update` JSON, SemVer & diagnostics parity:** Invoked per-CLI updater scripts with `-ExecutionPolicy Bypass ... --json`, normalized SemVer comparisons (`IsUpToDate`, `DetectInstalledVersion` via `--version`), and returned bounded `detail` output (`BuildBoundedErrorDetail`) on failed updates.
+- **Safe `codyte doctor --fix` dry-run & `--version` license probe:** Made `codyte doctor --fix` dry-run by default (requiring `--apply` to mutate PATH/shims), flagged legacy `.agents\skills\*\scripts` PATH shadowing (`pathShadow`), and updated `LicenseProbe` to read license state from `--version` JSON output.
+
 ## 0.8.3 - 2026-12-23
 - **Hub version check in `codyte doctor`:** Queries the latest published `codyte-cli` version (`hubLatestVersion`, `hubUpdateAvailable`) with a 1,500 ms timeout and suggests `codyte update --all --apply` in `next` when an update is available.
 - **Offline mode (`--offline`):** Added `--offline` flag to `codyte doctor` (skipping the remote hub version check for air-gapped or fast local diagnostics).
