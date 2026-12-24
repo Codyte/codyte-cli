@@ -1,65 +1,68 @@
 // ====================== BEGIN NAV INDEX ======================
 // NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-//   L83     150B  class MockHttpHandler
-//   L86     109B  .MockHttpHandler
-//   L87     186B  .SendAsync
-//   L91     113B  class Program
-//   L96     8.3K  .Main
-//   L190    427B  .RunAsync
-//   L205    144B  .Assert
-//   L210    1.4K  .CreateSandbox
-//   L234    158B  .Cleanup
-//   L239    647B  .MakeZip
-//   L256    1.1K  .TestHelpAndSchemasAsync
-//   L278    974B  .TestSkillsInfoRoiAsync
-//   L296    825B  .TestDetectSandboxAsync
-//   L313    481B  .TestInstallDryRunAsync
-//   L325    2.0K  .TestInstallApplyAndShaGuardAsync
-//   L363    771B  .TestZipSlipGuardAsync
-//   L380    5.9K  .TestTrialLoopbackAsync
-//   L462    2.1K  .TestLicenseFileAndPickupAsync
-//   L503    2.5K  .TestSkillsInstallAndSyncAsync
-//   L544    5.4K  .TestInstallAutoSkillSyncAsync
-//   L630    5.3K  .TestSkillsSyncCanonical5HostsAsync
-//   L703    2.0K  .TestTempSandboxGuardAsync
-//   L739    559B  .TestProjNotInstalledAsync
-//   L753    821B  .TestDoctorAsync
-//   L771    2.6K  .TestMcpProtocolAsync
-//   L819    1.3K  .TestMcpCliDetectAsync
-//   L845    4.4K  .TestMcpCliDaemonAndRunPipeAsync
-//   L923    4.9K  .TestMcpCliBatchProportionalAsync
-//   L1015   1.1K  .TestUtf8SubprocessIoAsync
-//   L1030   3.9K  .TestA1AssemblyVersionAndWorkerDiagnosticsAsync
-//   L1093   6.9K  .TestA2DaemonExecDeadlineNoRetryAndRecoveryAsync
-//   L1206   2.8K  .TestA5BenchShimVsDaemonAsync
-//   L1252   6.4K  .TestPathSafetyAndUniversalUpdateAsync
-//   L1345   8.1K  .TestProfileAndMcpReadOnlyGuardAsync
-//   L1487   5.9K  .TestTraceMockedProjAndTiaAsync
-//   L1590   3.4K  .TestFeedbackRedactionAsync
-//   L1639    10K  .TestA4RequestTrackingAndUnknownRequestAsync
-//   L1797   7.5K  .TestA5AllowedClisEnforcementAsync
-//   L1927   170B  .TestA6TraceCapabilitiesAndBenchParityAsync
-//   L1932   6.8K  Part 1: trace capability selection, WinCC Classic, approvedSources, un
-//   L2029   5.0K  Part 2: bench direct-exe vs shim-ps1 vs daemon + semantic JSON & targe
-//   L2096   1.7K  .TestProjCmdExitCodePropagationAsync
-//   L2132   4.3K  .TestEplanCatalogAndDetectionAsync
-//   L2204   6.6K  .TestIgnitionAndTwincatCatalogAndDetectionAsync
-//   L2299   2.6K  .TestSelfUpdateLockedExeRenameAsideAsync
-//   L2343   7.5K  .TestMcpCliBatchAutoDaemonAsync
-//   L2479   4.7K  .TestMcpCliBatchCrossCliParallelAndOrderAsync
-//   L2570   315B  .MakeMockTwoLineLic
-//   L2577   6.0K  .TestDoctorLicenseStatesAsync
-//   L2667   7.3K  .TestMcpResourcesCachingAsync
-//   L2772   8.1K  .TestMcpAutoInjectTargetAsync
-//   L2910   4.2K  .TestHubTelemetryRotationAndBenchTableAsync
-//   L2980   4.7K  .TestMcpCliBatchHostAwareMaxBytesAsync
-//   L3056   4.5K  .TestMcpCliBatchTruncatorShownBytesInvariantAsync
-//   L3133   7.3K  .TestMcpShimOnlyVerbsBypassDaemonAsync
-//   L3262   7.5K  .TestEnsureShimCommercialZipLayoutAsync
-//   L3375   5.8K  .TestMenuTreeNonTtyAndUninstallAsync
-//   L3461   3.6K  .TestEnsureUserPathIdempotentAndSandboxedAsync
-//   L3527   6.7K  .TestDoctorFixRepairsAndIdempotencyAsync
-//   L3630   4.9K  .TestDoctorLatestVersionCheckAsync
+//   L86     150B  class MockHttpHandler
+//   L89     109B  .MockHttpHandler
+//   L90     186B  .SendAsync
+//   L94     113B  class Program
+//   L99     8.7K  .Main
+//   L196    427B  .RunAsync
+//   L211    144B  .Assert
+//   L216    1.4K  .CreateSandbox
+//   L240    158B  .Cleanup
+//   L245    647B  .MakeZip
+//   L262    1.1K  .TestHelpAndSchemasAsync
+//   L284    974B  .TestSkillsInfoRoiAsync
+//   L302    825B  .TestDetectSandboxAsync
+//   L319    481B  .TestInstallDryRunAsync
+//   L331    2.0K  .TestInstallApplyAndShaGuardAsync
+//   L369    771B  .TestZipSlipGuardAsync
+//   L386    5.9K  .TestTrialLoopbackAsync
+//   L468    2.1K  .TestLicenseFileAndPickupAsync
+//   L509    2.5K  .TestSkillsInstallAndSyncAsync
+//   L550    5.4K  .TestInstallAutoSkillSyncAsync
+//   L636    5.3K  .TestSkillsSyncCanonical5HostsAsync
+//   L709    2.0K  .TestTempSandboxGuardAsync
+//   L745    559B  .TestProjNotInstalledAsync
+//   L759    821B  .TestDoctorAsync
+//   L777    2.6K  .TestMcpProtocolAsync
+//   L825    1.3K  .TestMcpCliDetectAsync
+//   L851    4.4K  .TestMcpCliDaemonAndRunPipeAsync
+//   L929    4.9K  .TestMcpCliBatchProportionalAsync
+//   L1021   1.1K  .TestUtf8SubprocessIoAsync
+//   L1036   3.9K  .TestA1AssemblyVersionAndWorkerDiagnosticsAsync
+//   L1099   6.9K  .TestA2DaemonExecDeadlineNoRetryAndRecoveryAsync
+//   L1212   2.8K  .TestA5BenchShimVsDaemonAsync
+//   L1258   6.4K  .TestPathSafetyAndUniversalUpdateAsync
+//   L1351   8.1K  .TestProfileAndMcpReadOnlyGuardAsync
+//   L1493   5.9K  .TestTraceMockedProjAndTiaAsync
+//   L1596   3.4K  .TestFeedbackRedactionAsync
+//   L1645    10K  .TestA4RequestTrackingAndUnknownRequestAsync
+//   L1803   7.5K  .TestA5AllowedClisEnforcementAsync
+//   L1933   170B  .TestA6TraceCapabilitiesAndBenchParityAsync
+//   L1938   6.8K  Part 1: trace capability selection, WinCC Classic, approvedSources, un
+//   L2035   5.0K  Part 2: bench direct-exe vs shim-ps1 vs daemon + semantic JSON & targe
+//   L2102   1.7K  .TestProjCmdExitCodePropagationAsync
+//   L2138   4.3K  .TestEplanCatalogAndDetectionAsync
+//   L2210   6.6K  .TestIgnitionAndTwincatCatalogAndDetectionAsync
+//   L2305   2.6K  .TestSelfUpdateLockedExeRenameAsideAsync
+//   L2349   7.5K  .TestMcpCliBatchAutoDaemonAsync
+//   L2485   4.7K  .TestMcpCliBatchCrossCliParallelAndOrderAsync
+//   L2576   315B  .MakeMockTwoLineLic
+//   L2583   6.0K  .TestDoctorLicenseStatesAsync
+//   L2673   7.3K  .TestMcpResourcesCachingAsync
+//   L2778   8.1K  .TestMcpAutoInjectTargetAsync
+//   L2916   4.2K  .TestHubTelemetryRotationAndBenchTableAsync
+//   L2986   4.7K  .TestMcpCliBatchHostAwareMaxBytesAsync
+//   L3062   4.5K  .TestMcpCliBatchTruncatorShownBytesInvariantAsync
+//   L3139   7.3K  .TestMcpShimOnlyVerbsBypassDaemonAsync
+//   L3268   7.5K  .TestEnsureShimCommercialZipLayoutAsync
+//   L3381   5.8K  .TestMenuTreeNonTtyAndUninstallAsync
+//   L3467   3.6K  .TestEnsureUserPathIdempotentAndSandboxedAsync
+//   L3533   6.9K  .TestDoctorFixRepairsAndIdempotencyAsync
+//   L3636   4.9K  .TestDoctorLatestVersionCheckAsync
+//   L3715   3.4K  .TestB1WriteLicenseFileAlternateInstallDirAsync
+//   L3769   9.2K  .TestB2UpdateVersionDetectionSemVerAndErrorDetailAsync
+//   L3899   5.4K  .TestB3DoctorPathShadowAndLicenseProbeVersionJsonAsync
 // ======================= END NAV INDEX =======================
 
 using System;
@@ -182,6 +185,9 @@ namespace Start.Cli.Tests
             await RunAsync("Install_EnsureUserPath_Idempotent_And_Sandboxed", TestEnsureUserPathIdempotentAndSandboxedAsync);
             await RunAsync("DoctorFix_RepairsMissingAndBrokenShims_DryRun_And_CleanIdempotency", TestDoctorFixRepairsAndIdempotencyAsync);
             await RunAsync("Doctor_LatestVersionCheck_UpdateAvailable_UpToDate_Offline_And_Error", TestDoctorLatestVersionCheckAsync);
+            await RunAsync("B1_WriteLicenseFile_RespectsDetectedAlternateInstallDir_AndFallback", TestB1WriteLicenseFileAlternateInstallDirAsync);
+            await RunAsync("B2_UpdateCommand_VersionDetection_SemVerUpToDate_And_ErrorDetail", TestB2UpdateVersionDetectionSemVerAndErrorDetailAsync);
+            await RunAsync("B3_DoctorPathShadow_And_LicenseProbeVersionJson", TestB3DoctorPathShadowAndLicenseProbeVersionJsonAsync);
 
             Console.WriteLine(string.Format("Start.Cli.Tests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -3555,41 +3561,41 @@ namespace Start.Cli.Tests
                 var brokenContent = "@echo off\r\n\"C:\\nonexistent\\deleted\\cad.exe\" %*\r\n";
                 File.WriteAllText(brokenCadShim, brokenContent, Encoding.ASCII);
 
-                // A) Dry-run: reports planned repairs without mutating disk or PATH
-                var dryRes = HubCommands.Doctor(env, new[] { "--fix", "--dry-run" });
-                Assert(dryRes.ExitCode == 0, "doctor --fix --dry-run exit 0");
+                // A) Default doctor --fix (without --apply): dry-run by default, no mutation
+                var dryRes = HubCommands.Doctor(env, new[] { "--fix" });
+                Assert(dryRes.ExitCode == 0, "doctor --fix default dry-run exit 0");
                 var dryJson = HubCommands.Serialize(dryRes.Payload);
                 var dryBytes = Encoding.UTF8.GetByteCount(dryJson);
-                Assert(dryBytes <= CliOutputGuard.AntigravityMaxBytes, "doctor --fix --dry-run <= 9.5 KB, got " + dryBytes);
-                Assert(pathCalls == 0, "dry-run must not call EnsureUserPath");
-                Assert(!File.Exists(Path.Combine(env.LocalBinDir, "proj.cmd")), "dry-run must not create proj.cmd");
-                Assert(File.ReadAllText(brokenCadShim, Encoding.ASCII) == brokenContent, "dry-run must not overwrite broken cad.cmd");
+                Assert(dryBytes <= CliOutputGuard.AntigravityMaxBytes, "doctor --fix default dry-run <= 9.5 KB, got " + dryBytes);
+                Assert(pathCalls == 0, "doctor --fix without --apply must not call EnsureUserPath");
+                Assert(!File.Exists(Path.Combine(env.LocalBinDir, "proj.cmd")), "doctor --fix without --apply must not create proj.cmd");
+                Assert(File.ReadAllText(brokenCadShim, Encoding.ASCII) == brokenContent, "doctor --fix without --apply must not overwrite broken cad.cmd");
 
                 using (var dryDoc = JsonDocument.Parse(dryJson))
                 {
                     var r = dryDoc.RootElement;
                     Assert(r.GetProperty("fix").GetBoolean(), "dry-run reports fix=true");
-                    Assert(r.GetProperty("dryRun").GetBoolean(), "dry-run reports dryRun=true");
+                    Assert(r.GetProperty("dryRun").GetBoolean(), "doctor --fix without --apply reports dryRun=true");
                     Assert(!r.GetProperty("pathFixed").GetBoolean(), "dry-run reports pathFixed=false");
                     var fixedArr = r.GetProperty("fixed");
                     Assert(fixedArr.GetArrayLength() == 3, "dry-run plans 3 repairs (path + proj shim + cad shim), got " + fixedArr.GetArrayLength());
                     Assert(dryJson.Contains("\"status\":\"planned\""), "dry-run entries have status=planned");
-                    Assert(dryJson.Contains("codyte doctor --fix"), "dry-run next includes codyte doctor --fix");
+                    Assert(dryJson.Contains("codyte doctor --fix --apply"), "dry-run next includes codyte doctor --fix --apply");
                     Assert(dryJson.Contains("codyte skills sync --apply"), "dry-run next includes codyte skills sync --apply");
                 }
 
-                // B) Live --fix: repairs User PATH, creates missing proj.cmd, regenerates broken cad.cmd
-                var fixRes = HubCommands.Doctor(env, new[] { "--fix" });
-                Assert(fixRes.ExitCode == 0, "doctor --fix exit 0");
+                // B) Live --fix --apply: repairs User PATH, creates missing proj.cmd, regenerates broken cad.cmd
+                var fixRes = HubCommands.Doctor(env, new[] { "--fix", "--apply" });
+                Assert(fixRes.ExitCode == 0, "doctor --fix --apply exit 0");
                 var fixJson = HubCommands.Serialize(fixRes.Payload);
                 var fixBytes = Encoding.UTF8.GetByteCount(fixJson);
-                Assert(fixBytes <= CliOutputGuard.AntigravityMaxBytes, "doctor --fix <= 9.5 KB, got " + fixBytes);
-                Assert(pathCalls == 1, "doctor --fix calls EnsureUserPath once");
+                Assert(fixBytes <= CliOutputGuard.AntigravityMaxBytes, "doctor --fix --apply <= 9.5 KB, got " + fixBytes);
+                Assert(pathCalls == 1, "doctor --fix --apply calls EnsureUserPath once");
 
                 var projShim = Path.Combine(env.LocalBinDir, "proj.cmd");
-                Assert(File.Exists(projShim), "doctor --fix regenerates missing proj.cmd");
+                Assert(File.Exists(projShim), "doctor --fix --apply regenerates missing proj.cmd");
                 Assert(File.ReadAllText(projShim, Encoding.ASCII).Contains("proj.py"), "proj.cmd points to proj.py");
-                Assert(File.ReadAllText(brokenCadShim, Encoding.ASCII).Contains(cadExe), "doctor --fix repairs broken cad.cmd to point to scripts/cad.exe");
+                Assert(File.ReadAllText(brokenCadShim, Encoding.ASCII).Contains(cadExe), "doctor --fix --apply repairs broken cad.cmd to point to scripts/cad.exe");
 
                 using (var fixDoc = JsonDocument.Parse(fixJson))
                 {
@@ -3608,11 +3614,11 @@ namespace Start.Cli.Tests
                 // C) Clean idempotent run: 0 repairs, 0 unnecessary writes
                 var projShimBefore = File.GetLastWriteTimeUtc(projShim);
                 var cadShimBefore = File.GetLastWriteTimeUtc(brokenCadShim);
-                var cleanRes = HubCommands.Doctor(env, new[] { "--fix" });
-                Assert(cleanRes.ExitCode == 0, "second doctor --fix exit 0");
+                var cleanRes = HubCommands.Doctor(env, new[] { "--fix", "--apply" });
+                Assert(cleanRes.ExitCode == 0, "second doctor --fix --apply exit 0");
                 var cleanJson = HubCommands.Serialize(cleanRes.Payload);
-                Assert(Encoding.UTF8.GetByteCount(cleanJson) <= CliOutputGuard.AntigravityMaxBytes, "clean doctor --fix <= 9.5 KB");
-                Assert(pathCalls == 1, "clean doctor --fix does not call EnsureUserPath again");
+                Assert(Encoding.UTF8.GetByteCount(cleanJson) <= CliOutputGuard.AntigravityMaxBytes, "clean doctor --fix --apply <= 9.5 KB");
+                Assert(pathCalls == 1, "clean doctor --fix --apply does not call EnsureUserPath again");
                 Assert(File.GetLastWriteTimeUtc(projShim) == projShimBefore, "clean run does not rewrite proj.cmd");
                 Assert(File.GetLastWriteTimeUtc(brokenCadShim) == cadShimBefore, "clean run does not rewrite cad.cmd");
 
@@ -3700,6 +3706,266 @@ namespace Start.Cli.Tests
                     var r = doc.RootElement;
                     Assert(r.GetProperty("hubLatestVersion").ValueKind == JsonValueKind.Null, "error hubLatestVersion=null");
                     Assert(!r.GetProperty("hubUpdateAvailable").GetBoolean(), "error hubUpdateAvailable=false");
+                }
+            }
+            finally { Cleanup(root); }
+            return Task.CompletedTask;
+        }
+
+        private static async Task TestB1WriteLicenseFileAlternateInstallDirAsync()
+        {
+            var licBody = "email=eng@example.com\nexpires=2027-01-01\n";
+            var licSha = HubCommands.ComputeSha256Hex(Encoding.UTF8.GetBytes(licBody));
+            var handler = new MockHttpHandler(req =>
+            {
+                if (req.RequestUri.AbsolutePath == "/revit-cli/cli-trial/pickup")
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(JsonSerializer.Serialize(new { lic = licBody, sha256 = licSha }), Encoding.UTF8, "application/json")
+                    };
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var env = CreateSandbox(out var root, handler);
+            try
+            {
+                // 1. Alternate install dir under ~/.agents/skills/revit-cli (like PC-PROJETOS5)
+                var altRevitDir = Path.Combine(env.UserProfileDir, ".agents", "skills", "revit-cli");
+                Directory.CreateDirectory(altRevitDir);
+                var expectedRevitLic = Path.Combine(altRevitDir, "revit.lic");
+
+                var dryPickup = await HubCommands.LicenseAsync(env, new[] { "revit", "--pickup", "START-AB12-CD34" });
+                Assert(dryPickup.ExitCode == 0, "revit pickup dry-run exit 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(dryPickup.Payload)))
+                {
+                    Assert(string.Equals(doc.RootElement.GetProperty("destination").GetString(), expectedRevitLic, StringComparison.OrdinalIgnoreCase),
+                        "dry-run destination must point to detected alternate installDir");
+                }
+
+                var applyPickup = await HubCommands.LicenseAsync(env, new[] { "revit", "--pickup", "START-AB12-CD34", "--apply" });
+                Assert(applyPickup.ExitCode == 0, "revit pickup --apply exit 0");
+                Assert(File.Exists(expectedRevitLic), "revit.lic must be written inside ~/.agents/skills/revit-cli");
+                Assert(!File.Exists(Path.Combine(env.InstallRoot, "revit-cli", "revit.lic")),
+                    "must not write revit.lic into unused InstallRoot when installed elsewhere");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(applyPickup.Payload)))
+                {
+                    Assert(string.Equals(doc.RootElement.GetProperty("licensePath").GetString(), expectedRevitLic, StringComparison.OrdinalIgnoreCase),
+                        "licensePath returned must match actual alternate installDir path");
+                }
+
+                // 2. Fallback to InstallRoot when product is NOT installed yet (e.g. eplan)
+                var srcLic = Path.Combine(root, "eplan-src.lic");
+                File.WriteAllText(srcLic, licBody, new UTF8Encoding(false));
+                var eplanRes = await HubCommands.LicenseAsync(env, new[] { "eplan", "--file", srcLic, "--apply" });
+                Assert(eplanRes.ExitCode == 0, "eplan license --file --apply exit 0");
+                var expectedFallback = Path.Combine(env.InstallRoot, "eplan-cli", "eplan.lic");
+                Assert(File.Exists(expectedFallback), "uninstalled product must fall back to InstallRoot/<InstallFolder>/<LicFileName>");
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static async Task TestB2UpdateVersionDetectionSemVerAndErrorDetailAsync()
+        {
+            // 1. SemVer normalization & up-to-date parity unit checks
+            Assert(UpdateCommand.IsUpToDate("0.3.2", "0.3.2"), "0.3.2 == 0.3.2 is up-to-date");
+            Assert(UpdateCommand.IsUpToDate("0.3.2+abc1234", "0.3.2"), "0.3.2+commit == 0.3.2 is up-to-date");
+            Assert(UpdateCommand.IsUpToDate("v0.4.0", "0.3.2"), "0.4.0 > 0.3.2 is up-to-date");
+            Assert(!UpdateCommand.IsUpToDate("0.3.1", "0.3.2"), "0.3.1 < 0.3.2 is NOT up-to-date");
+            Assert(UpdateCommand.ParseVersionFromCliOutput("{\"ok\":true,\"verb\":\"version\",\"data\":{\"version\":\"0.16.3+deadbeef\"}}") == "0.16.3",
+                "ParseVersionFromCliOutput reads data.version and strips +commit");
+            Assert(UpdateCommand.ParseVersionFromCliOutput("{\"version\":\"3.26.1\"}") == "3.26.1",
+                "ParseVersionFromCliOutput reads root version");
+
+            var handler = new MockHttpHandler(req =>
+            {
+                var p = req.RequestUri.AbsolutePath;
+                if (p == "/twincat-cli/latest.json")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "0.3.2", sha256 = "different-sha" }), Encoding.UTF8, "application/json") };
+                if (p == "/revit-cli/latest.json")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "0.9.3", sha256 = "revit-sha" }), Encoding.UTF8, "application/json") };
+                if (p == "/ignition-cli/latest.json")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { version = "0.3.2", sha256 = "ign-sha" }), Encoding.UTF8, "application/json") };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var env = CreateSandbox(out var root, handler);
+            try
+            {
+                // A) twincat with .codyte-installed.json version 0.3.2 and DIFFERENT sha256 -> must be up-to-date!
+                var tcDir = Path.Combine(env.InstallRoot, "twincat-cli");
+                Directory.CreateDirectory(tcDir);
+                File.WriteAllText(Path.Combine(tcDir, "twincat.cmd"), "@echo off\r\n");
+                UpdateCommand.WriteInstalledMeta(tcDir, "0.3.2+build9", "stale-sha");
+
+                var tcRes = await HubCommands.UpdateAsync(env, new[] { "twincat" });
+                Assert(tcRes.ExitCode == 0, "twincat update dry-run exit 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(tcRes.Payload)))
+                {
+                    var item = doc.RootElement.GetProperty("items")[0];
+                    Assert(item.GetProperty("currentVersion").GetString() == "0.3.2", "twincat currentVersion normalized to 0.3.2");
+                    Assert(item.GetProperty("latestVersion").GetString() == "0.3.2", "twincat latestVersion=0.3.2");
+                    Assert(item.GetProperty("status").GetString() == "up-to-date", "twincat 0.3.2 == 0.3.2 must be up-to-date");
+                }
+
+                // B) ignition with VERSION file (no .codyte-installed.json) -> detected as 0.3.2 up-to-date
+                var ignDir = Path.Combine(env.InstallRoot, "ignition-cli");
+                Directory.CreateDirectory(ignDir);
+                File.WriteAllText(Path.Combine(ignDir, "ignition.cmd"), "@echo off\r\n");
+                File.WriteAllText(Path.Combine(ignDir, "VERSION"), "0.3.2\n");
+
+                var ignRes = await HubCommands.UpdateAsync(env, new[] { "ignition" });
+                Assert(ignRes.ExitCode == 0, "ignition update dry-run exit 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(ignRes.Payload)))
+                {
+                    var item = doc.RootElement.GetProperty("items")[0];
+                    Assert(item.GetProperty("currentVersion").GetString() == "0.3.2", "ignition VERSION file detected");
+                    Assert(item.GetProperty("status").GetString() == "up-to-date", "ignition 0.3.2 == 0.3.2 up-to-date");
+                }
+
+                // C) revit with no VERSION file -> falls back to `version` verb when `--version` returns empty
+                var revitDir = Path.Combine(env.InstallRoot, "revit-cli");
+                Directory.CreateDirectory(revitDir);
+                File.WriteAllText(Path.Combine(revitDir, "revit.exe"), "MOCK");
+                env.RunProcess = (file, procArgs, cwd) =>
+                {
+                    if (procArgs != null && Array.IndexOf(procArgs, "version") >= 0)
+                        return new ProcessResult { ExitCode = 0, StdOut = "{\"ok\":true,\"data\":{\"version\":\"0.9.3\"}}" };
+                    return new ProcessResult { ExitCode = 1, StdOut = "" };
+                };
+                var revitRes = await HubCommands.UpdateAsync(env, new[] { "revit" });
+                Assert(revitRes.ExitCode == 0, "revit update dry-run exit 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(revitRes.Payload)))
+                {
+                    var item = doc.RootElement.GetProperty("items")[0];
+                    Assert(item.GetProperty("currentVersion").GetString() == "0.9.3", "revit version fallback detected 0.9.3");
+                    Assert(item.GetProperty("status").GetString() == "up-to-date", "revit 0.9.3 == 0.9.3 up-to-date");
+                }
+
+                // D) cli-update.ps1 returning upToDate:true (without status field) -> reports up-to-date + currentVersion
+                var tiaDir = Path.Combine(env.InstallRoot, "tia-portal-cli");
+                Directory.CreateDirectory(Path.Combine(tiaDir, "scripts"));
+                File.WriteAllText(Path.Combine(tiaDir, "scripts", "tia.exe"), "MOCK");
+                File.WriteAllText(Path.Combine(tiaDir, "scripts", "cli-update.ps1"), "# mock\n");
+                env.RunProcess = (file, procArgs, cwd) =>
+                {
+                    Assert(Array.IndexOf(procArgs, "-ExecutionPolicy") >= 0 && Array.IndexOf(procArgs, "Bypass") >= 0 && Array.IndexOf(procArgs, "--json") >= 0,
+                        "cli-update.ps1 must be invoked with -ExecutionPolicy Bypass and --json");
+                    return new ProcessResult
+                    {
+                        ExitCode = 0,
+                        StdOut = "{\"ok\":true,\"mode\":\"check\",\"currentVersion\":\"3.26.1\",\"latestVersion\":\"3.26.1\",\"updateAvailable\":false,\"upToDate\":true}"
+                    };
+                };
+                var tiaRes = await HubCommands.UpdateAsync(env, new[] { "tia" });
+                Assert(tiaRes.ExitCode == 0, "tia cli-update.ps1 exit 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(tiaRes.Payload)))
+                {
+                    var item = doc.RootElement.GetProperty("items")[0];
+                    Assert(item.GetProperty("currentVersion").GetString() == "3.26.1", "tia currentVersion read from cli-update.ps1");
+                    Assert(item.GetProperty("latestVersion").GetString() == "3.26.1", "tia latestVersion read from cli-update.ps1");
+                    Assert(item.GetProperty("status").GetString() == "up-to-date", "tia upToDate:true must report status=up-to-date");
+                }
+
+                // E) cli-update.ps1 non-zero exitCode=1 -> MUST include bounded error detail (<= 400 chars)
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                Directory.CreateDirectory(Path.Combine(cadDir, "scripts"));
+                File.WriteAllText(Path.Combine(cadDir, "scripts", "cad.exe"), "MOCK");
+                File.WriteAllText(Path.Combine(cadDir, "scripts", "cli-update.ps1"), "# mock\n");
+                var longErr = "Could not reach update manifest (site): " + new string('X', 500);
+                env.RunProcess = (file, procArgs, cwd) => new ProcessResult
+                {
+                    ExitCode = 1,
+                    StdOut = JsonSerializer.Serialize(new { ok = false, currentVersion = "0.16.3", error = longErr, exitCode = 1 }),
+                    StdErr = ""
+                };
+                var cadFail = await HubCommands.UpdateAsync(env, new[] { "cad", "--apply" });
+                Assert(cadFail.ExitCode == 1, "cad cli-update.ps1 failure returns exit 1");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(cadFail.Payload)))
+                {
+                    var item = doc.RootElement.GetProperty("items")[0];
+                    Assert(item.GetProperty("status").GetString() == "error", "cad failure status=error");
+                    Assert(item.GetProperty("currentVersion").GetString() == "0.16.3", "cad failure preserves currentVersion");
+                    var errText = item.GetProperty("error").GetString();
+                    Assert(!string.IsNullOrWhiteSpace(errText), "cad failure must include non-empty error detail");
+                    Assert(errText.Length <= 400, "cad failure error detail must be bounded <= 400 chars, got " + errText.Length);
+                    Assert(errText.Contains("Could not reach update manifest"), "cad failure error preserves root cause");
+                }
+            }
+            finally { Cleanup(root); }
+        }
+
+        private static Task TestB3DoctorPathShadowAndLicenseProbeVersionJsonAsync()
+        {
+            // 1. LicenseProbe --version JSON parsing (cad & solid)
+            var now = new DateTime(2026, 12, 24, 0, 0, 0, DateTimeKind.Utc);
+            var expiredJson = "{\"ok\":true,\"verb\":\"version\",\"data\":{\"version\":\"0.16.3\",\"license\":{\"state\":\"expired\",\"expiresAt\":\"2026-12-01\",\"reason\":\"Trial expired\"}}}";
+            var parsedExp = LicenseProbe.ParseCliLicenseJson(expiredJson, "cli-version", now);
+            Assert(parsedExp != null && parsedExp.State == "expired" && parsedExp.Licensed == false && parsedExp.Source == "cli-version",
+                "ParseCliLicenseJson detects expired state from --version JSON");
+
+            var validJson = "{\"ok\":true,\"verb\":\"version\",\"data\":{\"version\":\"0.42.2\",\"license\":{\"state\":\"valid\",\"expiresAt\":\"2027-06-01\"}}}";
+            var parsedValid = LicenseProbe.ParseCliLicenseJson(validJson, "cli-version", now);
+            Assert(parsedValid != null && parsedValid.State == "valid" && parsedValid.Licensed == true && parsedValid.Source == "cli-version",
+                "ParseCliLicenseJson detects valid state from --version JSON");
+
+            var env = CreateSandbox(out var root);
+            try
+            {
+                // 2. End-to-end LicenseProbe.Inspect with cad & solid: diag has no license, --version returns data.license.state
+                var cadDir = Path.Combine(env.InstallRoot, "autocad-cli");
+                Directory.CreateDirectory(cadDir);
+                var cadExe = Path.Combine(cadDir, "cad.exe");
+                File.WriteAllText(cadExe, "MOCK");
+                File.WriteAllText(Path.Combine(cadDir, "cad.lic"), "dummy-unverified-content", Encoding.UTF8);
+
+                var solidDir = Path.Combine(env.InstallRoot, "solidworks-cli");
+                Directory.CreateDirectory(solidDir);
+                var solidExe = Path.Combine(solidDir, "solid.exe");
+                File.WriteAllText(solidExe, "MOCK");
+                File.WriteAllText(Path.Combine(solidDir, "solid.lic"), "dummy-unverified-content", Encoding.UTF8);
+
+                env.RunProcess = (file, procArgs, cwd) =>
+                {
+                    if (procArgs != null && Array.IndexOf(procArgs, "--version") >= 0)
+                    {
+                        if (file.EndsWith("cad.exe", StringComparison.OrdinalIgnoreCase))
+                            return new ProcessResult { ExitCode = 0, StdOut = expiredJson };
+                        if (file.EndsWith("solid.exe", StringComparison.OrdinalIgnoreCase))
+                            return new ProcessResult { ExitCode = 0, StdOut = validJson };
+                    }
+                    return new ProcessResult { ExitCode = 2, StdOut = "{\"ok\":false,\"error\":\"unknown verb\"}" };
+                };
+
+                var inspectedCad = LicenseProbe.Inspect(env, Catalog.FindProduct("cad"), cadDir, cadExe, now);
+                Assert(inspectedCad.State == "expired" && inspectedCad.Licensed == false && inspectedCad.Source == "cli-version",
+                    "LicenseProbe.Inspect falls back to --version and reports cad expired (got " + inspectedCad.State + "/" + inspectedCad.Source + ")");
+
+                var inspectedSolid = LicenseProbe.Inspect(env, Catalog.FindProduct("solid"), solidDir, solidExe, now);
+                Assert(inspectedSolid.State == "valid" && inspectedSolid.Licensed == true && inspectedSolid.Source == "cli-version",
+                    "LicenseProbe.Inspect falls back to --version and reports solid valid (got " + inspectedSolid.State + "/" + inspectedSolid.Source + ")");
+
+                // 3. Doctor pathShadow warning when legacy .agents\skills\*\scripts appears BEFORE .local\bin
+                var legacyScripts = Path.Combine(env.UserProfileDir, ".agents", "skills", "cad", "scripts");
+                env.GetEnv = k => k == "PATH" ? legacyScripts + ";" + env.LocalBinDir + @";C:\Windows\System32" : null;
+                var shadowRes = HubCommands.Doctor(env, new[] { "--offline" });
+                Assert(shadowRes.ExitCode == 0, "doctor --offline with shadow exit 0");
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(shadowRes.Payload)))
+                {
+                    var ps = doc.RootElement.GetProperty("pathShadow");
+                    Assert(ps.ValueKind == JsonValueKind.Object && ps.GetProperty("detected").GetBoolean(),
+                        "doctor must report pathShadow.detected=true when legacy scripts precedes localBin");
+                    Assert(ps.GetProperty("entries")[0].GetString() == legacyScripts, "pathShadow.entries lists shadowing path");
+                }
+
+                // 4. No pathShadow when .local\bin appears BEFORE legacy .agents\skills\*\scripts
+                env.GetEnv = k => k == "PATH" ? env.LocalBinDir + ";" + legacyScripts + @";C:\Windows\System32" : null;
+                var cleanShadowRes = HubCommands.Doctor(env, new[] { "--offline" });
+                using (var doc = JsonDocument.Parse(HubCommands.Serialize(cleanShadowRes.Payload)))
+                {
+                    Assert(doc.RootElement.GetProperty("pathShadow").ValueKind == JsonValueKind.Null,
+                        "doctor must report pathShadow=null when localBin precedes legacy scripts");
                 }
             }
             finally { Cleanup(root); }

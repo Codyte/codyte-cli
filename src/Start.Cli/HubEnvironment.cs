@@ -177,6 +177,12 @@ namespace Start.Cli
             var devSkillDir = Path.Combine(UserProfileDir, ".agents", "skills", product.Id);
             if (Directory.Exists(devSkillDir)) return devSkillDir;
 
+            if (!string.IsNullOrWhiteSpace(product.InstallFolder))
+            {
+                var devInstallFolderDir = Path.Combine(UserProfileDir, ".agents", "skills", product.InstallFolder);
+                if (Directory.Exists(devInstallFolderDir)) return devInstallFolderDir;
+            }
+
             return stdDir;
         }
 

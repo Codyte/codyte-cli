@@ -5,7 +5,7 @@
 //   L43      44B  .Licensed
 //   L44      48B  .LicensePath
 //   L45      46B  .ExpiresAt
-//   L46      99B  .Source
+//   L46     113B  .Source
 //   L47      44B  .Reason
 //   L49     156B  .ToDoctorStatus
 //   L54      37B  case "not-required"
@@ -13,17 +13,17 @@
 //   L57      78B  case "expired"
 //   L59     181B  case "missing"
 //   L67      95B  class LicenseProbe
-//   L71     3.2K  .Inspect
-//   L150    609B  .TryGetFallbackLicenseVerb
-//   L167    560B  .ResolveEffectiveLicensePath
-//   L179    822B  .ProbeCliVerb
-//   L204    2.5K  .ParseCliLicenseJson
-//   L254    2.7K  .NormalizeLicenseVerdict
-//   L327    6.1K  .InspectLocalLicenseFile
-//   L474    645B  .ParseKeyValueFields
-//   L489    415B  .IsExpiredDate
-//   L501    726B  .TryParseLicenseDate
-//   L516    384B  .TryGetObject
+//   L71     3.4K  .Inspect
+//   L154    609B  .TryGetFallbackLicenseVerb
+//   L171    560B  .ResolveEffectiveLicensePath
+//   L183    822B  .ProbeCliVerb
+//   L208    2.5K  .ParseCliLicenseJson
+//   L260    2.8K  .NormalizeLicenseVerdict
+//   L334    6.1K  .InspectLocalLicenseFile
+//   L481    645B  .ParseKeyValueFields
+//   L496    415B  .IsExpiredDate
+//   L508    726B  .TryParseLicenseDate
+//   L523    384B  .TryGetObject
 // ======================= END NAV INDEX =======================
 
 using System;
@@ -43,7 +43,7 @@ namespace Start.Cli
         public bool? Licensed { get; set; }
         public string LicensePath { get; set; }
         public string ExpiresAt { get; set; }
-        public string Source { get; set; } = "none"; // cli-diag | cli-license | local-file | none
+        public string Source { get; set; } = "none"; // cli-diag | cli-license | cli-version | local-file | none
         public string Reason { get; set; }
 
         public string ToDoctorStatus(bool installed)
@@ -101,6 +101,10 @@ namespace Start.Cli
                     if (cliResult == null && TryGetFallbackLicenseVerb(product.Id, out var licVerb))
                     {
                         cliResult = ProbeCliVerb(env, launch, installDir, new[] { licVerb }, "cli-license", nowUtc);
+                    }
+                    if (cliResult == null)
+                    {
+                        cliResult = ProbeCliVerb(env, launch, installDir, new[] { "--version" }, "cli-version", nowUtc);
                     }
                 }
             }
@@ -227,7 +231,9 @@ namespace Start.Cli
                 if (TryGetObject(root, "license", out var licObj) || TryGetObject(data, "license", out licObj))
                 {
                     var stateRaw = McpCatalog.GetJsonString(licObj, "state") ?? McpCatalog.GetJsonString(licObj, "status");
-                    var expiresAt = McpCatalog.GetJsonString(licObj, "expiresAt") ?? McpCatalog.GetJsonString(licObj, "expires");
+                    var expiresAt = McpCatalog.GetJsonString(licObj, "expiresAt")
+                        ?? McpCatalog.GetJsonString(licObj, "expires_at")
+                        ?? McpCatalog.GetJsonString(licObj, "expires");
                     var reason = McpCatalog.GetJsonString(licObj, "reason") ?? McpCatalog.GetJsonString(licObj, "message");
                     var licFlag = McpCatalog.GetJsonNullableBool(licObj, "valid") ?? McpCatalog.GetJsonNullableBool(licObj, "licensed");
 
@@ -288,6 +294,7 @@ namespace Start.Cli
 
             if (string.Equals(rawState, "valid", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(rawState, "active", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(rawState, "trial", StringComparison.OrdinalIgnoreCase) ||
                 licensedFlag == true)
             {
                 return new LicenseProbeResult

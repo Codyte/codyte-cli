@@ -1,11 +1,17 @@
 // ====================== BEGIN NAV INDEX ======================
 // NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-//   L31     276B  class UpdateCommand
-//   L36      11K  .UpdateAsync
-//   L288    329B  .CleanupStaleExeBackups
-//   L300    6.3K  .TryMoveLockedExeAside
-//   L447    473B  .WriteInstalledMeta
-//   L458    963B  .static
+//   L37     276B  class UpdateCommand
+//   L42      14K  .UpdateAsync
+//   L364    329B  .CleanupStaleExeBackups
+//   L376    6.2K  .TryMoveLockedExeAside
+//   L522    528B  .NormalizeVersion
+//   L538    635B  .IsUpToDate
+//   L554    1.2K  .DetectInstalledVersion
+//   L587    747B  .static
+//   L599    1.4K  .ParseVersionFromCliOutput
+//   L630    1.1K  .BuildBoundedErrorDetail
+//   L661    473B  .WriteInstalledMeta
+//   L672    1.2K  .static
 // ======================= END NAV INDEX =======================
 
 using System;
@@ -95,48 +101,118 @@ namespace Start.Cli.Commands
                 {
                     var localMeta = ReadInstalledMeta(dir);
                     var psArgs = apply
-                        ? new[] { "-NoProfile", "-File", updater, "--apply" }
-                        : new[] { "-NoProfile", "-File", updater };
+                        ? new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", updater, "--json", "--apply" }
+                        : new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", updater, "--json" };
 
                     var r = env.RunProcess("pwsh", psArgs, dir);
                     if (r.ExitCode != 0) anyFail = true;
+
+                    string scriptCurrentVer = null;
                     string latestVer = null;
-                    string status = r.ExitCode == 0 ? (apply ? "updated" : "update-available") : "error";
-                    if (r.ExitCode == 0 && !string.IsNullOrWhiteSpace(r.StdOut))
+                    string scriptStatus = null;
+                    string scriptError = null;
+                    bool? scriptUpToDate = null;
+                    bool? scriptUpdateAvailable = null;
+                    bool? scriptUpdated = null;
+
+                    if (!string.IsNullOrWhiteSpace(r.StdOut))
                     {
                         try
                         {
                             using (var doc = JsonDocument.Parse(r.StdOut.Trim()))
                             {
-                                if (doc.RootElement.TryGetProperty("latestVersion", out var lv)) latestVer = lv.GetString();
-                                else if (doc.RootElement.TryGetProperty("version", out var v)) latestVer = v.GetString();
-                                if (doc.RootElement.TryGetProperty("status", out var st))
+                                var root = doc.RootElement;
+                                if (root.ValueKind == JsonValueKind.Object)
                                 {
-                                    var stVal = st.GetString();
-                                    if (stVal == "up-to-date" || stVal == "update-available" || stVal == "updated")
-                                        status = stVal;
+                                    if (root.TryGetProperty("currentVersion", out var cv) && cv.ValueKind == JsonValueKind.String)
+                                        scriptCurrentVer = cv.GetString();
+                                    else if (root.TryGetProperty("fromVersion", out var fv) && fv.ValueKind == JsonValueKind.String)
+                                        scriptCurrentVer = fv.GetString();
+
+                                    if (root.TryGetProperty("latestVersion", out var lv) && lv.ValueKind == JsonValueKind.String)
+                                        latestVer = lv.GetString();
+                                    else if (root.TryGetProperty("toVersion", out var tv) && tv.ValueKind == JsonValueKind.String)
+                                        latestVer = tv.GetString();
+                                    else if (root.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.String)
+                                        latestVer = v.GetString();
+
+                                    if (root.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String)
+                                        scriptStatus = st.GetString();
+                                    if (root.TryGetProperty("error", out var errProp) && errProp.ValueKind == JsonValueKind.String)
+                                        scriptError = errProp.GetString();
+                                    if (root.TryGetProperty("upToDate", out var utd) && (utd.ValueKind == JsonValueKind.True || utd.ValueKind == JsonValueKind.False))
+                                        scriptUpToDate = utd.GetBoolean();
+                                    if (root.TryGetProperty("updateAvailable", out var ua) && (ua.ValueKind == JsonValueKind.True || ua.ValueKind == JsonValueKind.False))
+                                        scriptUpdateAvailable = ua.GetBoolean();
+                                    if (root.TryGetProperty("updated", out var upd) && (upd.ValueKind == JsonValueKind.True || upd.ValueKind == JsonValueKind.False))
+                                        scriptUpdated = upd.GetBoolean();
                                 }
                             }
                         }
                         catch { }
                     }
 
-                    results.Add(new
+                    var currentVer = NormalizeVersion(scriptCurrentVer)
+                        ?? NormalizeVersion(localMeta.Version)
+                        ?? DetectInstalledVersion(env, p, dir, cmd);
+                    latestVer = NormalizeVersion(latestVer);
+
+                    string status;
+                    if (r.ExitCode != 0)
                     {
-                        id = p.Id,
-                        currentVersion = localMeta.Version,
-                        latestVersion = latestVer,
-                        status,
-                        exitCode = r.ExitCode,
-                        via = "cli-update.ps1",
-                        pathPreserved = true
-                    });
+                        status = "error";
+                    }
+                    else if (scriptStatus == "up-to-date" || scriptStatus == "update-available" || scriptStatus == "updated")
+                    {
+                        status = scriptStatus;
+                    }
+                    else if (scriptUpdated == true)
+                    {
+                        status = "updated";
+                    }
+                    else if (scriptUpToDate == true || scriptUpdateAvailable == false || IsUpToDate(currentVer, latestVer))
+                    {
+                        status = "up-to-date";
+                    }
+                    else
+                    {
+                        status = apply ? "updated" : "update-available";
+                    }
+
+                    if (r.ExitCode != 0)
+                    {
+                        var detail = BuildBoundedErrorDetail(scriptError, r.StdErr, r.StdOut, r.ExitCode);
+                        results.Add(new
+                        {
+                            id = p.Id,
+                            currentVersion = currentVer,
+                            latestVersion = latestVer,
+                            status,
+                            exitCode = r.ExitCode,
+                            via = "cli-update.ps1",
+                            error = detail,
+                            pathPreserved = true
+                        });
+                    }
+                    else
+                    {
+                        results.Add(new
+                        {
+                            id = p.Id,
+                            currentVersion = currentVer,
+                            latestVersion = latestVer,
+                            status,
+                            exitCode = r.ExitCode,
+                            via = "cli-update.ps1",
+                            pathPreserved = true
+                        });
+                    }
                     continue;
                 }
 
                 // Fallback for commercial CLIs without cli-update.ps1 AND free Proj-CLI:
                 // check latest.json SHA-256, download/extract preserving .lic files, and sync skills/rules.
-                var prodRes = await UpdateProductViaManifestAsync(env, p, dir, apply).ConfigureAwait(false);
+                var prodRes = await UpdateProductViaManifestAsync(env, p, dir, cmd, apply).ConfigureAwait(false);
                 if (prodRes.Failed) anyFail = true;
                 results.Add(prodRes.Item);
             }
@@ -176,13 +252,13 @@ namespace Start.Cli.Commands
                         pkgUrl = u.GetString();
                 }
 
-                if (!string.IsNullOrWhiteSpace(latestVer) && string.Equals(currentVer, latestVer, StringComparison.OrdinalIgnoreCase))
+                if (IsUpToDate(currentVer, latestVer))
                 {
                     return (new
                     {
                         id = "codyte",
                         currentVersion = currentVer,
-                        latestVersion = latestVer,
+                        latestVersion = NormalizeVersion(latestVer),
                         status = "up-to-date",
                         pathPreserved = true
                     }, false);
@@ -326,9 +402,11 @@ namespace Start.Cli.Commands
             HubEnvironment env,
             ProductSpec p,
             string dir,
+            string cmd,
             bool apply)
         {
             var localMeta = ReadInstalledMeta(dir);
+            var currentVer = NormalizeVersion(localMeta.Version) ?? DetectInstalledVersion(env, p, dir, cmd);
             var latestUrl = env.SiteBaseUrl + p.LatestPath;
             var pkgUrl = env.SiteBaseUrl + p.PackagePath;
 
@@ -339,7 +417,7 @@ namespace Start.Cli.Commands
                 string expectedSha = null;
                 using (var doc = JsonDocument.Parse(latestJson))
                 {
-                    if (doc.RootElement.TryGetProperty("version", out var v)) latestVer = v.GetString()?.Trim();
+                    if (doc.RootElement.TryGetProperty("version", out var v)) latestVer = NormalizeVersion(v.GetString());
                     if (doc.RootElement.TryGetProperty("sha256", out var s)) expectedSha = s.GetString()?.Trim();
                     if (doc.RootElement.TryGetProperty("zipUrl", out var zu) && !string.IsNullOrWhiteSpace(zu.GetString()))
                         pkgUrl = zu.GetString();
@@ -350,16 +428,13 @@ namespace Start.Cli.Commands
                 var shaMatches = !string.IsNullOrWhiteSpace(localMeta.Sha256) &&
                     !string.IsNullOrWhiteSpace(expectedSha) &&
                     string.Equals(localMeta.Sha256, expectedSha, StringComparison.OrdinalIgnoreCase);
-                var verMatches = !string.IsNullOrWhiteSpace(localMeta.Version) &&
-                    !string.IsNullOrWhiteSpace(latestVer) &&
-                    string.Equals(localMeta.Version, latestVer, StringComparison.OrdinalIgnoreCase);
 
-                if (shaMatches || (verMatches && string.IsNullOrWhiteSpace(localMeta.Sha256)))
+                if (IsUpToDate(currentVer, latestVer) || (string.IsNullOrWhiteSpace(currentVer) && shaMatches))
                 {
                     return (new
                     {
                         id = p.Id,
-                        currentVersion = localMeta.Version,
+                        currentVersion = currentVer,
                         latestVersion = latestVer,
                         status = "up-to-date",
                         pathPreserved = true
@@ -371,7 +446,7 @@ namespace Start.Cli.Commands
                     return (new
                     {
                         id = p.Id,
-                        currentVersion = localMeta.Version,
+                        currentVersion = currentVer,
                         latestVersion = latestVer ?? "unknown",
                         status = "update-available",
                         pathPreserved = true
@@ -422,7 +497,7 @@ namespace Start.Cli.Commands
                 return (new
                 {
                     id = p.Id,
-                    currentVersion = localMeta.Version,
+                    currentVersion = currentVer,
                     latestVersion = latestVer ?? "unknown",
                     status = "updated",
                     sha256 = actualSha,
@@ -435,13 +510,152 @@ namespace Start.Cli.Commands
                 return (new
                 {
                     id = p.Id,
-                    currentVersion = localMeta.Version,
+                    currentVersion = currentVer,
                     latestVersion = (string)null,
                     status = "error",
                     error = ex.Message,
                     pathPreserved = true
                 }, true);
             }
+        }
+
+        internal static string NormalizeVersion(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return null;
+
+            var s = raw.Trim();
+            if (s.StartsWith("v", StringComparison.OrdinalIgnoreCase) && s.Length > 1 && char.IsDigit(s[1]))
+                s = s.Substring(1).Trim();
+
+            var plusIdx = s.IndexOf('+');
+            if (plusIdx > 0)
+                s = s.Substring(0, plusIdx).Trim();
+
+            return string.IsNullOrWhiteSpace(s) ? null : s;
+        }
+
+        internal static bool IsUpToDate(string currentVersion, string latestVersion)
+        {
+            var cur = NormalizeVersion(currentVersion);
+            var lat = NormalizeVersion(latestVersion);
+            if (string.IsNullOrWhiteSpace(cur) || string.IsNullOrWhiteSpace(lat))
+                return false;
+
+            if (DoctorCommand.TryParseSemVer(cur, out _, out _) &&
+                DoctorCommand.TryParseSemVer(lat, out _, out _))
+            {
+                return !DoctorCommand.IsNewerVersion(cur, lat);
+            }
+
+            return string.Equals(cur, lat, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string DetectInstalledVersion(HubEnvironment env, ProductSpec p, string dir, string cmd)
+        {
+            var meta = ReadInstalledMeta(dir);
+            var fromMeta = NormalizeVersion(meta.Version);
+            if (!string.IsNullOrWhiteSpace(fromMeta))
+                return fromMeta;
+
+            if (env?.RunProcess == null || string.IsNullOrWhiteSpace(cmd))
+                return null;
+
+            var probes = string.Equals(p?.Id, "revit", StringComparison.OrdinalIgnoreCase)
+                ? new[] { "--version", "version" }
+                : new[] { "--version" };
+
+            foreach (var verb in probes)
+            {
+                try
+                {
+                    var (fileName, procArgs) = BuildCliVersionInvocation(cmd, verb);
+                    var res = env.RunProcess(fileName, procArgs, dir);
+                    if (res != null && !string.IsNullOrWhiteSpace(res.StdOut))
+                    {
+                        var parsed = ParseVersionFromCliOutput(res.StdOut);
+                        if (!string.IsNullOrWhiteSpace(parsed))
+                            return parsed;
+                    }
+                }
+                catch { }
+            }
+
+            return null;
+        }
+
+        private static (string FileName, string[] Args) BuildCliVersionInvocation(string cmd, string verb)
+        {
+            var ext = Path.GetExtension(cmd);
+            if (string.Equals(ext, ".ps1", StringComparison.OrdinalIgnoreCase))
+                return ("pwsh", new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", cmd, verb });
+            if (string.Equals(ext, ".py", StringComparison.OrdinalIgnoreCase))
+                return ("python", new[] { cmd, verb });
+            if (string.Equals(ext, ".cmd", StringComparison.OrdinalIgnoreCase) || string.Equals(ext, ".bat", StringComparison.OrdinalIgnoreCase))
+                return ("cmd.exe", new[] { "/c", cmd, verb });
+            return (cmd, new[] { verb });
+        }
+
+        internal static string ParseVersionFromCliOutput(string rawOutput)
+        {
+            if (string.IsNullOrWhiteSpace(rawOutput))
+                return null;
+
+            var trimmed = rawOutput.Trim();
+            try
+            {
+                using (var doc = JsonDocument.Parse(trimmed))
+                {
+                    var root = doc.RootElement;
+                    if (root.ValueKind == JsonValueKind.Object)
+                    {
+                        if (root.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.String)
+                            return NormalizeVersion(v.GetString());
+                        if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+                        {
+                            if (data.TryGetProperty("version", out var dv) && dv.ValueKind == JsonValueKind.String)
+                                return NormalizeVersion(dv.GetString());
+                            if (data.TryGetProperty("cliVersion", out var cv) && cv.ValueKind == JsonValueKind.String)
+                                return NormalizeVersion(cv.GetString());
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            var m = Regex.Match(trimmed, @"\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)\b");
+            return m.Success ? NormalizeVersion(m.Groups[1].Value) : null;
+        }
+
+        internal static string BuildBoundedErrorDetail(string scriptError, string stdErr, string stdOut, int exitCode)
+        {
+            const int MaxChars = 400;
+            string raw = null;
+            if (!string.IsNullOrWhiteSpace(scriptError))
+            {
+                raw = scriptError.Trim();
+            }
+            else if (!string.IsNullOrWhiteSpace(stdErr))
+            {
+                raw = stdErr.Trim();
+                if (raw.Length > MaxChars)
+                    raw = "..." + raw.Substring(raw.Length - (MaxChars - 3));
+            }
+            else if (!string.IsNullOrWhiteSpace(stdOut))
+            {
+                raw = stdOut.Trim();
+                if (raw.Length > MaxChars)
+                    raw = "..." + raw.Substring(raw.Length - (MaxChars - 3));
+            }
+            else
+            {
+                raw = "cli-update.ps1 exited with code " + exitCode;
+            }
+
+            raw = Regex.Replace(raw, @"\s+", " ").Trim();
+            if (raw.Length > MaxChars)
+                raw = raw.Substring(0, MaxChars - 3) + "...";
+            return raw;
         }
 
         internal static void WriteInstalledMeta(string dir, string version, string sha256)
@@ -464,14 +678,21 @@ namespace Start.Cli.Commands
                 {
                     using (var doc = JsonDocument.Parse(File.ReadAllText(metaPath, Encoding.UTF8)))
                     {
-                        var ver = doc.RootElement.TryGetProperty("version", out var v) ? v.GetString() : null;
+                        var ver = doc.RootElement.TryGetProperty("version", out var v) ? NormalizeVersion(v.GetString()) : null;
                         var sha = doc.RootElement.TryGetProperty("sha256", out var s) ? s.GetString() : null;
                         return (ver, sha);
                     }
                 }
-                var verTxt = Path.Combine(dir, "version.txt");
-                if (File.Exists(verTxt))
-                    return (File.ReadAllText(verTxt, Encoding.UTF8).Trim(), null);
+                foreach (var name in new[] { "VERSION", "version.txt" })
+                {
+                    var verFile = Path.Combine(dir, name);
+                    if (File.Exists(verFile))
+                    {
+                        var text = NormalizeVersion(File.ReadAllText(verFile, Encoding.UTF8));
+                        if (!string.IsNullOrWhiteSpace(text))
+                            return (text, null);
+                    }
+                }
             }
             catch { }
             return (null, null);

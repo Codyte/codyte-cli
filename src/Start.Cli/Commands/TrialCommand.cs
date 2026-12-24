@@ -1,14 +1,15 @@
 // ====================== BEGIN NAV INDEX ======================
 // NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-//   L34     382B  class TrialCommand
-//   L41     8.2K  .TrialAsync
-//   L210    6.6K  .LicenseAsync
-//   L356    410B  .WriteLicenseFile
-//   L365    333B  .GenerateNonce
-//   L375    288B  .AllocateLoopbackPort
-//   L384    303B  .FixedTimeEquals
-//   L392    1.5K  .ResolveAllowedOrigin
-//   L424    410B  .WriteHttpJson
+//   L35     382B  class TrialCommand
+//   L42     8.2K  .TrialAsync
+//   L211    6.5K  .LicenseAsync
+//   L357    446B  .ResolveLicenseDestination
+//   L366    439B  .WriteLicenseFile
+//   L376    333B  .GenerateNonce
+//   L386    288B  .AllocateLoopbackPort
+//   L395    303B  .FixedTimeEquals
+//   L403    1.5K  .ResolveAllowedOrigin
+//   L435    410B  .WriteHttpJson
 // ======================= END NAV INDEX =======================
 
 using System;
@@ -231,7 +232,7 @@ namespace Start.Cli.Commands
                     });
             }
 
-            var destPath = Path.Combine(env.InstallRoot, product.InstallFolder, product.LicFileName);
+            var destPath = ResolveLicenseDestination(env, product);
 
             if (!string.IsNullOrWhiteSpace(fileArg))
             {
@@ -353,11 +354,21 @@ namespace Start.Cli.Commands
             }
         }
 
+        internal static string ResolveLicenseDestination(HubEnvironment env, ProductSpec product)
+        {
+            var detectedDir = env.ResolveProductInstallDir(product);
+            var dir = (!string.IsNullOrWhiteSpace(detectedDir) && Directory.Exists(detectedDir))
+                ? detectedDir
+                : Path.Combine(env.InstallRoot, product.InstallFolder);
+            return Path.Combine(dir, product.LicFileName);
+        }
+
         private static string WriteLicenseFile(HubEnvironment env, ProductSpec product, string licContent)
         {
-            var dir = Path.Combine(env.InstallRoot, product.InstallFolder);
-            Directory.CreateDirectory(dir);
-            var path = Path.Combine(dir, product.LicFileName);
+            var path = ResolveLicenseDestination(env, product);
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(dir))
+                Directory.CreateDirectory(dir);
             File.WriteAllText(path, licContent, new UTF8Encoding(false));
             return path;
         }

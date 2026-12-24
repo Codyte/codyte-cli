@@ -31,7 +31,8 @@ namespace Start.Cli.Commands
         internal static CommandOutput DoctorWithVersion(HubEnvironment env, string[] args, string currentHubVersionOverride)
         {
             var fixMode = HubCommands.HasFlag(args, "--fix");
-            var dryRun = HubCommands.HasFlag(args, "--dry-run");
+            var apply = HubCommands.HasFlag(args, "--apply");
+            var dryRun = fixMode ? (!apply || HubCommands.HasFlag(args, "--dry-run")) : HubCommands.HasFlag(args, "--dry-run");
             var offline = HubCommands.HasFlag(args, "--offline");
             var currentHubVersion = string.IsNullOrWhiteSpace(currentHubVersionOverride)
                 ? Catalog.HubVersion
@@ -45,8 +46,30 @@ namespace Start.Cli.Commands
                 return HubCommands.Error(2, "doctor", "Unknown CLI: " + filter, new[] { "codyte doctor --all" });
 
             var pathVar = env.GetEnv("PATH") ?? string.Empty;
-            var binOnPath = pathVar.Split(Path.PathSeparator)
-                .Any(seg => string.Equals(seg.Trim().TrimEnd('\\'), env.LocalBinDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+            var pathSegments = pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                .Select(seg => seg.Trim())
+                .Where(seg => seg.Length > 0)
+                .ToArray();
+            var normalizedLocalBin = env.LocalBinDir.TrimEnd('\\', '/');
+            var localBinIndex = Array.FindIndex(pathSegments, seg =>
+                string.Equals(seg.TrimEnd('\\', '/'), normalizedLocalBin, StringComparison.OrdinalIgnoreCase));
+            var binOnPath = localBinIndex >= 0;
+
+            var legacyScriptsRx = new Regex(@"(?i)[\\/]\.agents[\\/]skills[\\/][^\\/]+[\\/]scripts[\\/]?$", RegexOptions.CultureInvariant);
+            var shadowedEntries = pathSegments
+                .Select((seg, idx) => (seg, idx))
+                .Where(x => legacyScriptsRx.IsMatch(x.seg) && (localBinIndex < 0 || x.idx < localBinIndex))
+                .Select(x => x.seg)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            object pathShadow = shadowedEntries.Length > 0
+                ? new
+                {
+                    detected = true,
+                    warning = "Legacy .agents\\skills\\*\\scripts PATH entries appear before " + env.LocalBinDir + " and may shadow codyte shims.",
+                    entries = shadowedEntries
+                }
+                : null;
 
             var fixedList = new List<object>();
             var issues = new List<object>();
@@ -220,6 +243,7 @@ namespace Start.Cli.Commands
                         hubUpdateAvailable,
                         localBin = env.LocalBinDir,
                         localBinOnPath = binOnPath,
+                        pathShadow,
                         clis = checks,
                         companionSkills = skillsPresent,
                         agentHosts = hosts.Keys.OrderBy(x => x).ToArray(),
@@ -264,9 +288,19 @@ namespace Start.Cli.Commands
                 next.Add("codyte skills install --apply");
             }
 
+            if (shadowedEntries.Length > 0)
+            {
+                issues.Add(new
+                {
+                    kind = "path-shadow",
+                    entries = shadowedEntries,
+                    detail = "Legacy .agents\\skills\\*\\scripts entries appear before " + env.LocalBinDir + " on PATH."
+                });
+            }
+
             if (dryRun && fixedList.Count > 0)
             {
-                next.Insert(0, "codyte doctor --fix");
+                next.Insert(0, "codyte doctor --fix --apply");
             }
 
             return new CommandOutput
@@ -283,6 +317,7 @@ namespace Start.Cli.Commands
                     hubUpdateAvailable,
                     localBin = env.LocalBinDir,
                     localBinOnPath = binOnPath,
+                    pathShadow,
                     pathFixed,
                     restartTerminalRequired = pathFixed,
                     @fixed = fixedList,
@@ -379,7 +414,7 @@ namespace Start.Cli.Commands
             return false;
         }
 
-        private static bool TryParseSemVer(string raw, out int[] numbers, out string prerelease)
+        internal static bool TryParseSemVer(string raw, out int[] numbers, out string prerelease)
         {
             numbers = null;
             prerelease = null;

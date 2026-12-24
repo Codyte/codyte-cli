@@ -173,9 +173,9 @@ namespace Start.Cli.Commands
                         break;
 
                     case "doctor-fix":
-                        PrintActionHeader("Reparar ambiente (doctor --fix)");
-                        Console.WriteLine("Executando: codyte doctor --fix ...");
-                        var fixRes = HubCommands.Doctor(env, new[] { "--fix" });
+                        PrintActionHeader("Reparar ambiente (doctor --fix --apply)");
+                        Console.WriteLine("Executando: codyte doctor --fix --apply ...");
+                        var fixRes = HubCommands.Doctor(env, new[] { "--fix", "--apply" });
                         RenderDoctorFixSummary(fixRes);
                         WaitAnyKey();
                         break;
